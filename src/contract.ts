@@ -33,7 +33,7 @@ export const LIMITS = {
     minSwitchMs: 3000,            // POMPA_JEDA_MS: pompa tidak menyala lagi < 3 s setelah berubah
   },
   valveMaxMs: 60_000,             // VALVE_MAKS_MS: batas waktu valve terbuka per transaksi
-  flowPulsesPerL: 96,             // Kalibrasi setelah noise diperbaiki: 55, 63, 51, 62 pulsa per 600 mL (4 tes)
+  flowPulsesPerL: 125,            // Kalibrasi terakhir di alat (2026-12-09), disetel setelah 4 tes awal (55, 63, 51, 62 pulsa per 600 mL)
   tds: { open: 250, close: 300 },          // hanya dipakai bila quality_interlock = true
   ph: { openMin: 6.8, openMax: 8.2, closeMin: 6.5, closeMax: 8.5 },
   targetVolumeMaxL: 2,

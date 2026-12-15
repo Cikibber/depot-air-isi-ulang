@@ -315,7 +315,7 @@ static void telemetri_kunci_baru() {
   p.writeAttributes(a.to<JsonObject>(), 0xFFFFFFFF);
   TEST_ASSERT_EQUAL_FLOAT(12, a["pump_on_cm"].as<float>());
   TEST_ASSERT_EQUAL_FLOAT(7, a["pump_off_cm"].as<float>());
-  TEST_ASSERT_EQUAL_FLOAT(96, a["flow_pulses_per_l"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(125, a["flow_pulses_per_l"].as<float>());
 }
 
 int main() {

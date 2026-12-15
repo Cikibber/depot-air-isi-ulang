@@ -2,7 +2,7 @@
  * test_valve_flow: valve (relay K2, IN2 <- GPIO33, aktif LOW) + flow YF-S201 (GPIO27, RISING).
  * Serial Monitor 115200, ketik lalu Enter:
  *   o      = buka valve sampai ditutup manual     c = tutup valve
- *   v 0.6  = buka valve sampai 0,6 L terukur (96 pulsa/L), lalu tutup otomatis
+ *   v 0.6  = buka valve sampai 0,6 L terukur (125 pulsa/L), lalu tutup otomatis
  *   r      = nol-kan penghitung pulsa
  *   p      = pompa ON (isi ulang tangki olahan)    q = pompa OFF
  * Setiap 1 s dicetak: pulsa_total volume_L debit_L/menit valve pompa jarak_cm.
@@ -17,7 +17,7 @@
 #define PIN_US_ECHO 26
 #define VALVE_OPEN LOW
 #define VALVE_CLOSED HIGH
-const float PULSES_PER_L = 96.0f;
+const float PULSES_PER_L = 125.0f;
 const uint32_t VALVE_MAX_MS = 60000;
 const float PUMP_OFF_CM = 7.0f;   // = pump.offCm bawaan di src/contract.ts
 const int LEVEL_FAIL_MAX = 5;     // = gagal berturut-turut sebelum LEVEL_SENSOR_FAIL

@@ -63,7 +63,7 @@ Langkah uji tertulis di komentar bagian atas tiap sketch.
 | --- | --- | --- | --- |
 | `test_level` | Jarak HC-SR04, median 5 bacaan | Kosongkan tangki, lalu isi perlahan | Tangki kosong: median ≈ 21 cm (= D_kosong). Bila beda, ubah `TANK_EMPTY_CM` di `src/contract.ts` lalu `npm run gen:contract`. Kolom `gagal_berturut` tetap 0 |
 | `test_pump` | Pompa ON/OFF (GPIO32) | Ketik `1` lalu `0` | Pompa menyala dan mati. Selang hisap harus terendam |
-| `test_valve_flow` | Valve (GPIO33) + flow (GPIO27, 96 pulsa/L) | `o` buka, `c` tutup, `v 0.6` isi 0,6 L, `r` nol-kan | Saat `v 0.6`, botol berisi ±600 mL lalu valve menutup sendiri |
+| `test_valve_flow` | Valve (GPIO33) + flow (GPIO27, 125 pulsa/L) | `o` buka, `c` tutup, `v 0.6` isi 0,6 L, `r` nol-kan | Saat `v 0.6`, botol berisi ±600 mL lalu valve menutup sendiri |
 | `test_ph_tds` | TDS (GPIO35), pH (GPIO36) | Celup probe ke air | Hanya angka monitoring. Untuk kalibrasi nanti: catat `V_po` di buffer pH 7 dan pH 4 |
 | `test_lcd` | Scanner I2C + tulisan uji | Upload saja | Alamat tercetak (0x27 / 0x3F). Isi ke `LCD_I2C_ADDR` di `config.h` |
 | `test_rfid` | RC522 (belum terpasang) | Tempel kartu | UID tercetak; isi ke `OPERATOR_UIDS` / `CUSTOMER_CARDS` |

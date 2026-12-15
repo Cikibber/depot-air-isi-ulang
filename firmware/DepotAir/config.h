@@ -1,5 +1,5 @@
 // Konfigurasi firmware: fitur, flag perangkat keras, pin (persis docs/wiring-final.png), kalibrasi, waktu.
-// Ambang proses (jarak level, batas waktu pompa/valve, 96 pulsa/L) ada di contract.h, dibuat dari
+// Ambang proses (jarak level, batas waktu pompa/valve, 125 pulsa/L) ada di contract.h, dibuat dari
 // src/contract.ts. Ubah di sana lalu jalankan `npm run gen:contract` supaya dashboard dan firmware sama.
 #pragma once
 #include "contract.h"
@@ -65,7 +65,7 @@
 #define POMPA_MIN_TURUN_CM     contract::limits::pump_noRiseMinDropCm
 #define POMPA_JEDA_MS          contract::limits::pump_minSwitchMs
 #define VALVE_MAKS_MS          contract::limits::valveMaxMs
-#define FLOW_PULSES_PER_L      contract::limits::flowPulsesPerL     // 96 pulsa/L (kalibrasi 4x botol 600 mL)
+#define FLOW_PULSES_PER_L      contract::limits::flowPulsesPerL     // 125 pulsa/L (kalibrasi terakhir di alat)
 
 // ===================== Sensor =====================
 #define PH_DIVIDER_RATIO ((4.7f + 10.0f) / 10.0f)  // V_po = V_adc x 1,47

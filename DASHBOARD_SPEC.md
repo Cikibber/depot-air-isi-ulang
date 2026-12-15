@@ -121,7 +121,7 @@ Bagian ini juga menjadi pegangan tim firmware. Tulis ulang sebagai `src/contract
 | `balances` | `{"Pelanggan 1": 24300}` | Saldo per kartu, dari NVS |
 | `hw` | `{"valve": true, "rfid": true, "lcd": true, "stop_btn": false}` | Perangkat yang sudah terpasang |
 | `fw_version` | `"0.5.0"` | Versi firmware |
-| `flow_pulses_per_l` | `96` | Kalibrasi flow (YF-S201) |
+| `flow_pulses_per_l` | `125` | Kalibrasi flow (YF-S201) |
 | `quality_calibrated` | `false` | pH/TDS sudah dikalibrasi |
 | `quality_interlock` | `false` | `false` = TDS/pH hanya monitoring, tidak menahan distribusi |
 
