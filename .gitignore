@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+.playwright-mcp
+_old_pid/
+
+# Bukan bagian proyek ini
+draft/
+
+# Cache lokal
+.impeccable/
+*.tsbuildinfo

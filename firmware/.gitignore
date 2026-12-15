@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+DepotAir/secrets.h
+_old_platformio/
