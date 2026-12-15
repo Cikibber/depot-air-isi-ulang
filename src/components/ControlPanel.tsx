@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { HW_SLOT, LIMITS, OP_SESSION_NOT_USED, validateRpcParams, type RpcMethod } from '../contract';
+import { HW_SLOT, LIMITS, OP_SESSION_NOT_USED, cmFromLevelPct, validateRpcParams, type RpcMethod } from '../contract';
 import { mmss, num, parseNum } from '../lib/format';
 import { sendCommand, useConn, useStore } from '../state/store';
 
@@ -54,10 +54,8 @@ export function ControlPanel() {
   const off = lock != null;
   const fault = t.run_state === 'FAULT';
 
-  const onCm = useDraft(attrs.pump_on_cm), offCm = useDraft(attrs.pump_off_cm);
-  const thr = { on_cm: onCm.value, off_cm: offCm.value };
-  const thrErr = validateRpcParams('setLevelThresholds', thr);
-  const thrChanged = thr.on_cm !== attrs.pump_on_cm || thr.off_cm !== attrs.pump_off_cm;
+  const sp = useDraft(attrs.setpoint_pct);
+  const spErr = validateRpcParams('setSetpoint', { value: sp.value });
   const tariff = useDraft(attrs.tariff_rp_per_l);
   const vol = useDraft(attrs.target_volume_l);
   const tariffErr = validateRpcParams('setTariff', { rp_per_l: tariff.value });
@@ -99,29 +97,17 @@ export function ControlPanel() {
       </div>
 
       <div title={lock ?? undefined}>
-        <div className="field-label">Batas level pompa (jarak sensor ke air, cm)</div>
-        <div className="row2">
-          <label><span className="sub-label">Pompa nyala bila jarak ≥</span>
-            <input className="input" inputMode="decimal" value={onCm.text} disabled={off} aria-invalid={!!thrErr}
-              onChange={(e) => onCm.setDraft(e.target.value)} />
-          </label>
-          <label><span className="sub-label">Pompa mati bila jarak ≤</span>
-            <input className="input" inputMode="decimal" value={offCm.text} disabled={off} aria-invalid={!!thrErr}
-              onChange={(e) => offCm.setDraft(e.target.value)} />
-          </label>
-        </div>
-        {thrErr && <div className="inline-err">{thrErr}</div>}
-        <p className="note" style={{ marginTop: 6 }}>
-          Bawaan {L.onCm} / {L.offCm} cm. Batas mati harus &gt; {L.emergencyCm} cm (darurat), selisih minimal {L.minGapCm} cm.
-        </p>
-        {thrChanged && (
-          <div style={{ marginTop: 8 }}>
-            <SendButton method="setLevelThresholds" className="btn outline-teal block" disabled={off || !!thrErr}
-              onClick={() => sendCommand('setLevelThresholds', thr).then(() => { onCm.reset(); offCm.reset(); })}>
-              Kirim ke ESP32
-            </SendButton>
+        <div className="field-label">Setpoint level (PID pompa)</div>
+        <label><span className="sub-label">Level target ({LIMITS.pid.setpointMinPct} sampai {LIMITS.pid.setpointMaxPct} %)</span>
+          <div className="input-with-btn">
+            <input className="input" inputMode="decimal" value={sp.text} disabled={off} aria-invalid={!!spErr}
+              onChange={(e) => sp.setDraft(e.target.value)} />
+            {sp.value !== attrs.setpoint_pct && <SendButton method="setSetpoint" className="btn outline-teal" disabled={off || !!spErr}
+              onClick={() => sendCommand('setSetpoint', { value: sp.value }).then(sp.reset)}>Kirim</SendButton>}
           </div>
-        )}
+        </label>
+        {spErr ? <div className="inline-err">{spErr}</div>
+          : <p className="note" style={{ marginTop: 6 }}>Setara jarak {num(cmFromLevelPct(sp.value), 1)} cm. Kp {num(attrs.pid_kp, 2)}, Ki {num(attrs.pid_ki, 2)}, Kd {num(attrs.pid_kd, 2)} (diatur di firmware).</p>}
       </div>
 
       <div title={lock ?? undefined}>

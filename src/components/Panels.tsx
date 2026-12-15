@@ -20,7 +20,7 @@ export function DeviceStatus() {
       <h2 style={{ marginBottom: 8 }}>Status perangkat</h2>
       <div className="kv"><span>Sistem</span>{run && <span className={`badge lg ${run[0]}`}>{run[1]}</span>}</div>
       <div className="kv"><span>Pompa</span>
-        <span className={`badge lg ${t.pump_cmd === 'ON' ? 'ok' : 'neutral'}`}>{t.pump_cmd ?? '–'}</span>
+        <span className={`badge lg ${t.pump_cmd === 'ON' ? 'ok' : 'neutral'}`}>{t.pump_cmd ?? '–'}{t.pump_cmd === 'ON' && t.pwm_pct != null ? ` · PWM ${Math.round(t.pwm_pct)}%` : ''}</span>
       </div>
       <div className="kv"><span>Valve</span>
         {hw?.valve === false

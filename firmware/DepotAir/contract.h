@@ -15,6 +15,8 @@ namespace tele {
   constexpr const char* ph_v = "ph_v";
   constexpr const char* flow_lpm = "flow_lpm";
   constexpr const char* volume_tx_l = "volume_tx_l";
+  constexpr const char* pid_out_pct = "pid_out_pct";
+  constexpr const char* pwm_pct = "pwm_pct";
   constexpr const char* mode = "mode";
   constexpr const char* run_state = "run_state";
   constexpr const char* pump_cmd = "pump_cmd";
@@ -27,8 +29,10 @@ namespace tele {
 
 // 4.2 Atribut klien
 namespace attr {
-  constexpr const char* pump_on_cm = "pump_on_cm";
-  constexpr const char* pump_off_cm = "pump_off_cm";
+  constexpr const char* setpoint_pct = "setpoint_pct";
+  constexpr const char* pid_kp = "pid_kp";
+  constexpr const char* pid_ki = "pid_ki";
+  constexpr const char* pid_kd = "pid_kd";
   constexpr const char* tariff_rp_per_l = "tariff_rp_per_l";
   constexpr const char* target_volume_l = "target_volume_l";
   constexpr const char* balances = "balances";
@@ -84,12 +88,12 @@ enum class Alarm : uint8_t { NONE, LEVEL_SENSOR_FAIL, PUMP_NO_RISE, LEVEL_FULL, 
 constexpr const char* ALARM_NAMES[] = { "NONE", "LEVEL_SENSOR_FAIL", "PUMP_NO_RISE", "LEVEL_FULL", "LEVEL_LOW_STOP", "TDS_HIGH", "PH_OUT", "FLOW_NONE", "SENSOR_INVALID", "STOP_PRESSED", "QUALITY_NOT_READY" };
 static_assert(sizeof(ALARM_NAMES) / sizeof(const char*) == static_cast<size_t>(Alarm::COUNT), "Alarm names");
 
-constexpr const char* ALARM_MESSAGES[] = { "", "Sensor level gagal terbaca 5 kali berturut-turut", "Pompa menyala 120 s tetapi jarak air tidak turun 1 cm", "Air ≤ 5 cm dari sensor, pompa dipaksa mati", "Air di bawah batas jual (jarak > 16 cm), valve ditutup", "TDS ≥ 300 mg/L, distribusi ditahan", "pH di luar 6,5 sampai 8,5, distribusi ditahan", "Valve terbuka tetapi tidak ada aliran", "Pembacaan TDS, pH, atau flow tidak valid", "STOP ditekan, pompa mati dan valve tertutup", "Tangki penuh tetapi kualitas belum lolos" };
+constexpr const char* ALARM_MESSAGES[] = { "", "Sensor level gagal terbaca 5 kali berturut-turut", "Output pompa ≥ 80 % selama 120 s tetapi jarak air tidak turun 1 cm", "Air ≤ 5 cm dari sensor, pompa dipaksa mati", "Air di bawah batas jual (jarak > 16 cm), valve ditutup", "TDS ≥ 300 mg/L, distribusi ditahan", "pH di luar 6,5 sampai 8,5, distribusi ditahan", "Valve terbuka tetapi tidak ada aliran", "Pembacaan TDS, pH, atau flow tidak valid", "STOP ditekan, pompa mati dan valve tertutup", "Tangki penuh tetapi kualitas belum lolos" };
 constexpr bool ALARM_IS_FAULT[] = { false, true, true, false, false, false, false, false, false, false, false };
 
 // 4.5 RPC
-enum class Rpc : uint8_t { stop, start, setMode, setLevelThresholds, setTariff, setTargetVolume, topUp, resetFault, manualPump, dispense, COUNT };
-constexpr const char* RPC_NAMES[] = { "stop", "start", "setMode", "setLevelThresholds", "setTariff", "setTargetVolume", "topUp", "resetFault", "manualPump", "dispense" };
+enum class Rpc : uint8_t { stop, start, setMode, setSetpoint, setTariff, setTargetVolume, topUp, resetFault, manualPump, dispense, COUNT };
+constexpr const char* RPC_NAMES[] = { "stop", "start", "setMode", "setSetpoint", "setTariff", "setTargetVolume", "topUp", "resetFault", "manualPump", "dispense" };
 static_assert(sizeof(RPC_NAMES) / sizeof(const char*) == static_cast<size_t>(Rpc::COUNT), "Rpc names");
 
 constexpr bool RPC_NEEDS_SESSION[] = { false, true, true, true, true, true, true, true, true, true };
@@ -107,12 +111,20 @@ namespace limits {
   constexpr float level_heightCm = 20.0f;
   constexpr float level_fullCm = 1.0f;
   constexpr float level_emergencyCm = 5.0f;
-  constexpr float level_offCm = 7.0f;
-  constexpr float level_onCm = 12.0f;
+  constexpr float level_fullClearCm = 7.0f;
   constexpr float level_minSellCm = 16.0f;
   constexpr float level_emergencyMinCm = 5.0f;
-  constexpr float level_minGapCm = 3.0f;
+  constexpr float pid_kp = 3.0f;
+  constexpr float pid_ki = 0.05f;
+  constexpr float pid_kd = 0.0f;
+  constexpr float pid_setpointPct = 60.0f;
+  constexpr float pid_setpointMinPct = 30.0f;
+  constexpr float pid_setpointMaxPct = 70.0f;
+  constexpr float pid_offBelowPct = 2.0f;
+  constexpr float pid_pwmMinPct = 35.0f;
+  constexpr float pid_pwmFreqHz = 1000.0f;
   constexpr float pump_noRiseWindowS = 120.0f;
+  constexpr float pump_noRiseMinOutPct = 80.0f;
   constexpr float pump_noRiseMinDropCm = 1.0f;
   constexpr float pump_minSwitchMs = 3000.0f;
   constexpr float valveMaxMs = 60000.0f;

@@ -1,4 +1,4 @@
-// Penyimpanan NVS (Preferences): mode, batas nyala/mati pompa, tarif, volume target, saldo kartu.
+// Penyimpanan NVS (Preferences): mode, setpoint level, tarif, volume target, saldo kartu.
 #pragma once
 #include "process.h"
 

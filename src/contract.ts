@@ -21,14 +21,25 @@ export const LIMITS = {
     heightCm: TANK_H_CM,
     fullCm: distAt(100),          // 1 cm, hanya untuk menghitung persen
     emergencyCm: distAt(80),      // 5 cm: pompa dipaksa mati di semua mode (LEVEL_FULL)
-    offCm: distAt(70),            // 7 cm: batas mati bawaan
-    onCm: distAt(45),             // 12 cm: batas nyala bawaan
+    fullClearCm: distAt(70),      // 7 cm: LEVEL_FULL hilang setelah jarak di atas ini
     minSellCm: distAt(25),        // 16 cm: valve boleh buka bila jarak ≤ ini
     emergencyMinCm: 5,            // batas akurasi HC-SR04, darurat tidak boleh di bawah ini
-    minGapCm: 3,                  // selisih minimal batas nyala − batas mati
+  },
+  /** PID level pompa: e = setpoint − level (%), output U 0..100 %, cuplik 200 ms. */
+  pid: {
+    kp: 3.0,                      // % output per % level (hasil uji di alat)
+    ki: 0.05,
+    kd: 0.0,
+    setpointPct: 60,              // bawaan 60 % = jarak 9 cm; bisa diubah lewat RPC setSetpoint
+    setpointMinPct: 30,           // di atas batas jual (25 %)
+    setpointMaxPct: 70,           // di bawah darurat penuh (80 %)
+    offBelowPct: 2,               // U < 2 % → pompa OFF
+    pwmMinPct: 35,                // TODO kalibrasi: PWM terendah saat pompa mulai mengalir
+    pwmFreqHz: 1000,
   },
   pump: {
-    noRiseWindowS: 120,           // POMPA_MAKS_DETIK. TODO: 2 × waktu naik dari batas nyala ke batas mati
+    noRiseWindowS: 120,           // POMPA_MAKS_DETIK. TODO: 2 × waktu naik 5 cm pada PWM 100 %
+    noRiseMinOutPct: 80,          // hanya diawasi saat output ≥ ini; output kecil wajar menahan level tetap
     noRiseMinDropCm: 1,           // POMPA_MIN_TURUN_CM
     minSwitchMs: 3000,            // POMPA_JEDA_MS: pompa tidak menyala lagi < 3 s setelah berubah
   },
@@ -45,6 +56,12 @@ export const LIMITS = {
   flowNone: { graceS: 5, windowS: 10 },
   levelSensorFailCount: 5,
 } as const;
+
+/** Jarak sensor ke air (cm) dari level %. Kebalikan levelPctFromCm(). */
+export function cmFromLevelPct(pct: number): number {
+  const L = LIMITS.level;
+  return L.emptyCm - (pct / 100) * (L.emptyCm - L.fullCm);
+}
 
 /** Level % dari jarak (dibatasi 0..100). Sama dengan rumus firmware. */
 export function levelPctFromCm(cm: number): number {
@@ -86,7 +103,9 @@ export interface Telemetry {
   volume_tx_l: number;   // volume transaksi berjalan (0 bila tidak ada)
   mode: Mode;
   run_state: RunState;
-  pump_cmd: PumpCmd;
+  pump_cmd: PumpCmd;     // ON bila pwm_pct > 0
+  pid_out_pct: number;   // output PID U (0..100); 0 di mode MANUAL
+  pwm_pct: number;       // duty PWM pompa setelah pemetaan PWM minimum
   valve_cmd: ValveCmd;
   dist_status: DistStatus;
   dist_reason: string;
@@ -95,13 +114,13 @@ export interface Telemetry {
 }
 
 export const TELEMETRY_KEYS = [
-  'level_cm', 'level_pct', 'tds_mgl', 'ph', 'ph_v', 'flow_lpm', 'volume_tx_l',
+  'level_cm', 'level_pct', 'tds_mgl', 'ph', 'ph_v', 'flow_lpm', 'volume_tx_l', 'pid_out_pct', 'pwm_pct',
   'mode', 'run_state', 'pump_cmd', 'valve_cmd', 'dist_status', 'dist_reason', 'alarm_code', 'op_session_s',
 ] as const satisfies readonly (keyof Telemetry)[];
 
 /** Key numerik yang digambar di grafik. */
 export const SERIES_KEYS = [
-  'level_cm', 'level_pct', 'tds_mgl', 'ph', 'ph_v', 'flow_lpm', 'volume_tx_l',
+  'level_cm', 'level_pct', 'tds_mgl', 'ph', 'ph_v', 'flow_lpm', 'volume_tx_l', 'pid_out_pct', 'pwm_pct',
 ] as const satisfies readonly (keyof Telemetry)[];
 export type SeriesKey = (typeof SERIES_KEYS)[number];
 
@@ -119,8 +138,10 @@ export const MANUAL_TX_CARD = 'Manual (dashboard)';
 // ---------- 4.2 Atribut klien ----------
 export interface HwFlags { valve: boolean; rfid: boolean; lcd: boolean; stop_btn: boolean }
 export interface Attributes {
-  pump_on_cm: number;
-  pump_off_cm: number;
+  setpoint_pct: number;
+  pid_kp: number;
+  pid_ki: number;
+  pid_kd: number;
   tariff_rp_per_l: number;
   target_volume_l: number;
   balances: Record<string, number>;
@@ -131,7 +152,7 @@ export interface Attributes {
   quality_interlock: boolean;
 }
 export const ATTRIBUTE_KEYS = [
-  'pump_on_cm', 'pump_off_cm', 'tariff_rp_per_l', 'target_volume_l', 'balances', 'hw', 'fw_version',
+  'setpoint_pct', 'pid_kp', 'pid_ki', 'pid_kd', 'tariff_rp_per_l', 'target_volume_l', 'balances', 'hw', 'fw_version',
   'flow_pulses_per_l', 'quality_calibrated', 'quality_interlock',
 ] as const satisfies readonly (keyof Attributes)[];
 
@@ -148,7 +169,7 @@ export const HW_SLOT: Record<keyof HwFlags, string> = {
 const LV = LIMITS.level;
 export const ALARM_CODES = {
   LEVEL_SENSOR_FAIL: 'Sensor level gagal terbaca 5 kali berturut-turut',
-  PUMP_NO_RISE: `Pompa menyala ${LIMITS.pump.noRiseWindowS} s tetapi jarak air tidak turun ${LIMITS.pump.noRiseMinDropCm} cm`,
+  PUMP_NO_RISE: `Output pompa ≥ ${LIMITS.pump.noRiseMinOutPct} % selama ${LIMITS.pump.noRiseWindowS} s tetapi jarak air tidak turun ${LIMITS.pump.noRiseMinDropCm} cm`,
   LEVEL_FULL: `Air ≤ ${LV.emergencyCm} cm dari sensor, pompa dipaksa mati`,
   LEVEL_LOW_STOP: `Air di bawah batas jual (jarak > ${LV.minSellCm} cm), valve ditutup`,
   TDS_HIGH: 'TDS ≥ 300 mg/L, distribusi ditahan',
@@ -167,7 +188,7 @@ export interface RpcParams {
   stop: Record<never, never>;
   start: Record<never, never>;
   setMode: { mode: Mode };
-  setLevelThresholds: { on_cm: number; off_cm: number };
+  setSetpoint: { value: number };  // level %
   setTariff: { rp_per_l: number };
   setTargetVolume: { liters: number };
   topUp: { card: string; amount_rp: number };
@@ -178,7 +199,7 @@ export interface RpcParams {
 export type RpcMethod = keyof RpcParams;
 
 export const RPC_NEEDS_SESSION: Record<RpcMethod, boolean> = {
-  stop: false, start: true, setMode: true, setLevelThresholds: true, setTariff: true,
+  stop: false, start: true, setMode: true, setSetpoint: true, setTariff: true,
   setTargetVolume: true, topUp: true, resetFault: true, manualPump: true, dispense: true,
 };
 /** Perintah yang tetap diproses saat FAULT (kriteria selesai bagian 8). */
@@ -188,15 +209,6 @@ export interface RpcEnvelope { cmd_id: string; expires_at: number }
 export interface RpcReply { ok: boolean; reason: string; applied?: Record<string, unknown> }
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-
-/** Alasan penolakan ambang level, atau null. Sama dengan firmware (process_rpc.cpp). */
-export function validateThresholds(onCm: unknown, offCm: unknown): string | null {
-  if (!isNum(onCm) || !isNum(offCm)) return 'Batas nyala dan batas mati harus berupa angka';
-  if (offCm <= LV.emergencyCm) return `Batas mati harus lebih dari ${LV.emergencyCm} cm (batas darurat)`;
-  if (onCm - offCm < LV.minGapCm) return `Batas nyala harus minimal ${LV.minGapCm} cm lebih besar dari batas mati`;
-  if (onCm > LV.emptyCm) return `Batas nyala maksimum ${LV.emptyCm} cm (tangki kosong)`;
-  return null;
-}
 
 /**
  * Validasi parameter (rentang/tipe) dari tabel 4.5. Dipakai dashboard sebelum mengirim
@@ -210,8 +222,9 @@ export function validateRpcParams<M extends RpcMethod>(method: M, params: RpcPar
       return null;
     case 'setMode':
       return p.mode === 'AUTO' || p.mode === 'MANUAL' ? null : 'Mode harus AUTO atau MANUAL';
-    case 'setLevelThresholds':
-      return validateThresholds(p.on_cm, p.off_cm);
+    case 'setSetpoint':
+      return isNum(p.value) && p.value >= LIMITS.pid.setpointMinPct && p.value <= LIMITS.pid.setpointMaxPct
+        ? null : `Setpoint level harus ${LIMITS.pid.setpointMinPct} sampai ${LIMITS.pid.setpointMaxPct} %`;
     case 'setTariff':
       return isNum(p.rp_per_l) && Number.isInteger(p.rp_per_l) && p.rp_per_l > 0
         ? null : 'Tarif harus bilangan bulat positif';

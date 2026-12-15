@@ -109,17 +109,17 @@ Buka `firmware/test_sketches/<nama>/<nama>.ino`, upload, lalu buka Serial Monito
 
 1. Di `firmware/DepotAir/config.h` set `ENABLE_NETWORK 0`. Buka `firmware/DepotAir/DepotAir.ino`, lalu upload.
 2. Saat boot status **STOPPED**. Ketik `start` di Serial Monitor.
-3. Perintah: `start`, `stop`, `mode auto`, `mode manual`, `pump 1`, `pump 0`, `lvl 12 7`, `isi 0.6`, `reset`, `status`.
+3. Perintah: `start`, `stop`, `mode auto`, `mode manual`, `pump 1`, `pump 0`, `sp 60`, `isi 0.6`, `reset`, `status`.
 
 | # | Skenario | Cara | Hasil yang diharapkan |
 | --- | --- | --- | --- |
-| 1 | Histeresis | `start` dengan jarak ≥ 12 cm | Pompa ON sampai jarak ≤ 7 cm, lalu OFF; ON lagi saat ≥ 12 cm (jeda ≥ 3 s) |
+| 1 | PID level | `start` dengan jarak ≥ 12 cm | PWM besar lalu mengecil; level bertahan di sekitar 60 % (9 cm) |
 | 2 | Darurat penuh | `mode manual`, `pump 1` | Pada ≤ 5 cm pompa OFF, `LEVEL_FULL`, `pump 1` ditolak |
 | 3 | Sensor dicabut | Cabut ECHO saat RUNNING | `LEVEL_SENSOR_FAIL`, `FAULT`, pompa OFF; `reset` ditolak sampai disambung lagi |
-| 4 | Pompa tanpa air | Angkat selang hisap saat pompa ON | Setelah 120 s tanpa turun 1 cm: `PUMP_NO_RISE`, `FAULT` |
+| 4 | Pompa tanpa air | Angkat selang hisap saat pompa ON | Setelah output ≥ 80 % selama 120 s tanpa turun 1 cm: `PUMP_NO_RISE`, `FAULT` |
 | 5 | Isi galon | `isi 0.6` dengan jarak ≤ 16 cm | Valve buka sampai 0,6 L lalu tutup; `tx_event` SELESAI |
 
-Catat **waktu naik dari 12 cm ke 7 cm**. Dua kali waktu itu adalah nilai yang tepat untuk `pump.noRiseWindowS` (TODO).
+Catat **waktu naik 5 cm pada PWM 100 %** (`mode manual`, `pump 1`). Dua kali waktu itu adalah nilai yang tepat untuk `pump.noRiseWindowS` (TODO).
 
 ---
 
@@ -138,8 +138,8 @@ Catat **waktu naik dari 12 cm ke 7 cm**. Dua kali waktu itu adalah nilai yang te
    - muncul `[net] MQTT terhubung ke ThingsBoard`;
    - baris status berisi `mqtt=1`.
 3. Periksa di ThingsBoard → device.
-   - **Latest telemetry** diperbarui tiap 5 s: `level_cm`, `level_pct`, `pump_cmd`, `valve_cmd`, `run_state`, …
-   - **Client attributes**: `pump_on_cm`, `pump_off_cm`, `tariff_rp_per_l`, `balances`, `hw`, `fw_version`, `quality_interlock`.
+   - **Latest telemetry** diperbarui tiap 5 s: `level_cm`, `level_pct`, `pump_cmd`, `pwm_pct`, `valve_cmd`, `run_state`, …
+   - **Client attributes**: `setpoint_pct`, `pid_kp`, `pid_ki`, `pid_kd`, `tariff_rp_per_l`, `balances`, `hw`, `fw_version`, `quality_interlock`.
 4. Bila gagal:
    - `state=-2`: WiFi, DNS, atau TLS.
    - `state=4` atau `5`: token salah.
@@ -153,8 +153,8 @@ Catat **waktu naik dari 12 cm ke 7 cm**. Dua kali waktu itu adalah nilai yang te
    Bila dev server sudah jalan, muat ulang halaman.
 2. Uji berurutan. Setiap perintah harus memunculkan toast dan baris di **Jejak perintah**.
    - [ ] START → `run_state` RUNNING (wajib setelah boot).
-   - [ ] Grafik "Level dan status pompa": pompa bersiklus di antara garis batas nyala dan batas mati.
-   - [ ] Ubah batas level (mis. 14 / 8) → atribut `pump_on_cm`/`pump_off_cm` berubah. Batas mati 5 → ditolak.
+   - [ ] Grafik "Level dan setpoint": level menuju setpoint, PWM mengecil saat mendekat.
+   - [ ] Ubah setpoint (mis. 50) → atribut `setpoint_pct` berubah. Nilai 80 → ditolak.
    - [ ] Mode Manual → Pompa ON / Pompa OFF.
    - [ ] Isi galon 0,6 L → valve OPEN, volume berjalan tampil, valve CLOSED di target, transaksi "Manual (dashboard)".
    - [ ] STOP darurat → pompa OFF, valve CLOSED.
@@ -181,5 +181,5 @@ Catat **waktu naik dari 12 cm ke 7 cm**. Dua kali waktu itu adalah nilai yang te
 | Alamat LCD I2C | | |
 | `FLOW_PULSES_PER_L` (uji `v 1.0`, 3 percobaan) | | |
 | `V_po` di air biasa / buffer pH 7 / pH 4 | | |
-| Waktu naik 12 → 7 cm (untuk `noRiseWindowS`) | | |
-| Batas nyala / mati akhir | | |
+| Waktu naik 5 cm, PWM 100 % (untuk `noRiseWindowS`) | | |
+| PWM minimum pompa mulai mengalir (`pwmMinPct`) | | |

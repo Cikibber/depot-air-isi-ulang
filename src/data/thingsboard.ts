@@ -46,7 +46,7 @@ async function refresh(): Promise<boolean> {
 
 const SERIES = new Set<string>(SERIES_KEYS);
 const NUMERIC_TELE = new Set<string>([...SERIES_KEYS, 'op_session_s']);
-const ATTR_NUM = new Set<string>(['pump_on_cm', 'pump_off_cm', 'tariff_rp_per_l', 'target_volume_l', 'flow_pulses_per_l']);
+const ATTR_NUM = new Set<string>(['setpoint_pct', 'pid_kp', 'pid_ki', 'pid_kd', 'tariff_rp_per_l', 'target_volume_l', 'flow_pulses_per_l']);
 const ATTR_BOOL = new Set<string>(['quality_calibrated', 'quality_interlock']);
 const ATTR_JSON = new Set<string>(['balances', 'hw']);
 

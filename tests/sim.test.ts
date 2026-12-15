@@ -15,20 +15,29 @@ function quiet(events?: SimEvent[]) {
 }
 
 describe('simulator mock (aturan sama dengan firmware)', () => {
-  it('histeresis: pompa bersiklus di antara batas nyala dan batas mati', () => {
+  it('PID: level naik ke setpoint 60 % lalu ditahan di sekitarnya', () => {
     const sim = quiet();
     sim.dist = 14; run(sim, 2);
-    let on = 0, off = 0, minCm = 99, maxCm = 0;
-    for (let i = 0; i < 1500; i++) {
-      run(sim, DT);
-      if (sim.pump) on++; else off++;
-      if (i > 300) { minCm = Math.min(minCm, sim.levelCm); maxCm = Math.max(maxCm, sim.levelCm); }
-    }
-    expect(on).toBeGreaterThan(0);
-    expect(off).toBeGreaterThan(0);
-    expect(minCm).toBeGreaterThan(6);    // tidak melewati batas mati 7 cm terlalu jauh
-    expect(maxCm).toBeLessThan(13);      // tidak melewati batas nyala 12 cm terlalu jauh
+    expect(sim.pidOut).toBeGreaterThan(60);      // error 25 %: output besar
+    run(sim, 900);
+    let min = 999, max = 0;
+    for (let i = 0; i < 1500; i++) { run(sim, DT); min = Math.min(min, sim.levelPct); max = Math.max(max, sim.levelPct); }
+    expect(min).toBeGreaterThan(55);
+    expect(max).toBeLessThan(65);
     expect(sim.run).toBe('RUNNING');
+  });
+
+  it('PWM: 0 saat level jauh di atas setpoint, 35..100 % saat pompa ON, 100 % di manual', () => {
+    const sim = quiet();
+    sim.dist = 7.5; run(sim, 2);
+    expect(sim.snapshot()).toMatchObject({ pump_cmd: 'OFF', pwm_pct: 0 });
+    sim.dist = 15; run(sim, 5);
+    expect(sim.pwmPct).toBeGreaterThanOrEqual(35);
+    expect(sim.pwmPct).toBeLessThanOrEqual(100);
+    sim.rpc('setMode', { mode: 'MANUAL', ...env() });
+    sim.rpc('manualPump', { on: true, ...env() });
+    run(sim, 5);
+    expect(sim.snapshot()).toMatchObject({ pump_cmd: 'ON', pwm_pct: 100, pid_out_pct: 0 });
   });
 
   it('FAULT menolak perintah selain stop dan resetFault', () => {
@@ -36,7 +45,7 @@ describe('simulator mock (aturan sama dengan firmware)', () => {
     sim.scen.add('levelSensorFail');
     run(sim, 2);
     expect(sim.run).toBe('FAULT');
-    expect(sim.rpc('setLevelThresholds', { on_cm: 12, off_cm: 7, ...env() }).ok).toBe(false);
+    expect(sim.rpc('setSetpoint', { value: 50, ...env() }).ok).toBe(false);
     expect(sim.rpc('resetFault', env()).reason).toMatch(/masih/);
     expect(sim.rpc('stop', env()).ok).toBe(true);
     sim.scen.delete('levelSensorFail');
@@ -45,13 +54,13 @@ describe('simulator mock (aturan sama dengan firmware)', () => {
     expect(sim.run).toBe('STOPPED');
   });
 
-  it('setLevelThresholds mengubah atribut; nilai tidak valid ditolak', () => {
+  it('setSetpoint mengubah atribut; nilai tidak valid ditolak', () => {
     const attrs: unknown[] = [];
     const sim = new Sim(Date.now(), () => {}, (a) => attrs.push(a));
-    expect(sim.rpc('setLevelThresholds', { on_cm: 12, off_cm: 5, ...env() }).ok).toBe(false);
-    expect(sim.rpc('setLevelThresholds', { on_cm: 14, off_cm: 8, ...env() }).ok).toBe(true);
-    expect(sim.attrs.pump_on_cm).toBe(14);
-    expect(attrs).toContainEqual({ pump_on_cm: 14, pump_off_cm: 8 });
+    expect(sim.rpc('setSetpoint', { value: 80, ...env() }).ok).toBe(false);
+    expect(sim.rpc('setSetpoint', { value: 50, ...env() }).ok).toBe(true);
+    expect(sim.attrs.setpoint_pct).toBe(50);
+    expect(attrs).toContainEqual({ setpoint_pct: 50 });
   });
 
   it('RFID terpasang: perintah dashboard tidak butuh sesi; kartu operator = START', () => {

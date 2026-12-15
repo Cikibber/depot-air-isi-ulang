@@ -54,9 +54,11 @@ static void drawLcd() {
   u = g.ui;
   xSemaphoreGive(g.mtx);
   char l1[24], l2[24];  // lebih dari 16 kolom, dipotong ke 16
-  // Baris 1: jarak, persen, pompa. Contoh "12.3cm 44% P:ON "
-  if (u.haveLevel) snprintf(l1, sizeof l1, "%4.1fcm %3.0f%% P:%-3s", u.levelCm, u.levelPct, u.pump ? "ON" : "OFF");
-  else snprintf(l1, sizeof l1, "Level ---  P:%-3s", u.pump ? "ON" : "OFF");
+  // Baris 1: jarak, persen, PWM pompa (%). Contoh "12.3cm  44% P:82 "
+  char pw[4] = "OFF";
+  if (u.pump) snprintf(pw, sizeof pw, "%d", constrain(static_cast<int>(lroundf(u.pwmPct)), 0, 100));
+  if (u.haveLevel) snprintf(l1, sizeof l1, "%4.1fcm %3.0f%% P:%-3s", u.levelCm, u.levelPct, pw);
+  else snprintf(l1, sizeof l1, "Level ---  P:%-3s", pw);
   // Baris 2: alarm bila ada; selain itu status distribusi/valve dan koneksi.
   if (strcmp(u.alarm, "NONE") != 0) snprintf(l2, sizeof l2, "%-16.16s", u.alarm);
   else if (strcmp(u.run, "RUNNING") != 0) snprintf(l2, sizeof l2, "%-8.8s %s", u.run, u.mqtt ? "online " : "offline");

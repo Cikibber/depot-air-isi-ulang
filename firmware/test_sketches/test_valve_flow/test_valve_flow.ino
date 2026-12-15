@@ -7,7 +7,7 @@
  *   p      = pompa ON (isi ulang tangki olahan)    q = pompa OFF
  * Setiap 1 s dicetak: pulsa_total volume_L debit_L/menit valve pompa jarak_cm.
  * Pengaman valve: ditutup otomatis setelah 60 s, atau bila tidak ada pulsa 10 s setelah jeda 5 s.
- * Pengaman pompa: OFF otomatis saat jarak air <= 7 cm (batas mati bawaan), atau HC-SR04 gagal 5x berturut-turut.
+ * Pengaman pompa: OFF otomatis saat jarak air <= 7 cm (70 %), atau HC-SR04 gagal 5x berturut-turut.
  * Selang hisap pompa harus terendam air.
  */
 #define PIN_VALVE 33  // sama dengan DepotAir/config.h
@@ -19,7 +19,7 @@
 #define VALVE_CLOSED HIGH
 const float PULSES_PER_L = 125.0f;
 const uint32_t VALVE_MAX_MS = 60000;
-const float PUMP_OFF_CM = 7.0f;   // = pump.offCm bawaan di src/contract.ts
+const float PUMP_OFF_CM = 7.0f;   // = level.fullClearCm (70 %) di src/contract.ts
 const int LEVEL_FAIL_MAX = 5;     // = gagal berturut-turut sebelum LEVEL_SENSOR_FAIL
 
 bool pumpOn = false;

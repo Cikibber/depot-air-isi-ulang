@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "pid.cpp"
 #include "process.cpp"
 #include "process_rpc.cpp"
 

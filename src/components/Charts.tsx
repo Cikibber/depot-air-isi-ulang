@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { LIMITS, type SeriesKey } from '../contract';
+import { LIMITS, cmFromLevelPct, type SeriesKey } from '../contract';
 import { clock, num } from '../lib/format';
 import { ENV, loadHistory, useNow, useStore, type Row } from '../state/store';
 
@@ -10,13 +10,12 @@ export const RANGES = [
 ];
 
 export const COLORS: Record<string, string> = {
-  level_cm: 'var(--s-level)', level_pct: 'var(--s-level)', pump: 'var(--s-pwm)', tds_mgl: 'var(--s-tds)', ph: 'var(--s-ph)',
+  level_cm: 'var(--s-level)', level_pct: 'var(--s-level)', pwm_pct: 'var(--s-pwm)', tds_mgl: 'var(--s-tds)', ph: 'var(--s-ph)',
 };
-const NAMES: Record<string, string> = { level_cm: 'Jarak air', level_pct: 'Level', pump: 'Pompa', tds_mgl: 'TDS', ph: 'pH' };
-const UNITS: Record<string, string> = { level_cm: ' cm', level_pct: '%', tds_mgl: ' mg/L', ph: '' };
-type ChartKey = SeriesKey | 'pump';
+const NAMES: Record<string, string> = { level_cm: 'Jarak air', level_pct: 'Level', pwm_pct: 'PWM pompa', tds_mgl: 'TDS', ph: 'pH' };
+const UNITS: Record<string, string> = { level_cm: ' cm', level_pct: '%', pwm_pct: '%', tds_mgl: ' mg/L', ph: '' };
 const fmtValue = (key: string, v: number) =>
-  key === 'pump' ? (v ? 'ON' : 'OFF') : `${num(v, key === 'ph' ? 2 : key === 'tds_mgl' ? 0 : 1)}${UNITS[key] ?? ''}`;
+  `${num(v, key === 'ph' ? 2 : key === 'tds_mgl' ? 0 : 1)}${UNITS[key] ?? ''}`;
 
 const MAX_POINTS = 600;
 /** Kurangi titik untuk rentang panjang, dan sisipkan celah bila data hilang (garis putus, bukan interpolasi palsu). */
@@ -62,11 +61,11 @@ function relTick(now: number, rangeMin: number) {
 interface RefDef { y: number; label?: string; tone?: 'ref' | 'bad' | 'ok' }
 interface ChartProps {
   data: Row[]; from: number; to: number; rangeMin: number; height: number;
-  series: { key: ChartKey; dashed?: boolean; step?: boolean }[];
+  series: { key: SeriesKey; dashed?: boolean; step?: boolean }[];
   yDomain: [number | 'auto', number | 'auto']; yTicks?: number[]; refs?: RefDef[];
-  syncId?: string; reversed?: boolean; yFormat?: (v: number) => string;
+  syncId?: string; reversed?: boolean;
 }
-export function TimeChart({ data, from, to, rangeMin, height, series, yDomain, yTicks, refs = [], syncId, reversed, yFormat }: ChartProps) {
+export function TimeChart({ data, from, to, rangeMin, height, series, yDomain, yTicks, refs = [], syncId, reversed }: ChartProps) {
   const tick = relTick(to, rangeMin);
   if (!data.length) return <div className="empty-chart" style={{ height }}>Belum ada data pada rentang ini</div>;
   return (
@@ -76,7 +75,7 @@ export function TimeChart({ data, from, to, rangeMin, height, series, yDomain, y
         <XAxis dataKey="ts" type="number" scale="time" domain={[from, to]} ticks={[from, (from + to) / 2, to]}
           tickFormatter={tick} tick={axisStyle} tickLine={false} axisLine={{ stroke: 'var(--line-strong)' }} />
         <YAxis domain={yDomain} ticks={yTicks} tick={axisStyle} tickLine={false} axisLine={false} width={48} reversed={reversed}
-          tickFormatter={yFormat ?? ((v: number) => num(v, Number.isInteger(v) ? 0 : 1))} allowDataOverflow />
+          tickFormatter={(v: number) => num(v, Number.isInteger(v) ? 0 : 1)} allowDataOverflow />
         {refs.map((r) => (
           <ReferenceLine key={r.y} y={r.y} stroke={r.tone === 'bad' ? 'var(--red)' : r.tone === 'ok' ? 'var(--ok-fg)' : 'var(--s-ref)'}
             strokeDasharray="2 4" strokeWidth={1}
@@ -122,8 +121,7 @@ export function ChartsCard() {
   const data = useMemo(() => prepare(rows, from, ENV.telemetryIntervalS * 3000), [rows, from]);
   const attrs = useStore((s) => s.attrs);
   const L = LIMITS.level;
-  const onCm = attrs.pump_on_cm ?? L.onCm;
-  const offCm = attrs.pump_off_cm ?? L.offCm;
+  const sp = attrs.setpoint_pct ?? LIMITS.pid.setpointPct;
   const common = { data, from, to: now, rangeMin, syncId: 'dash' };
   const monitor = attrs.quality_interlock ? '' : ' (monitoring, belum dikalibrasi)';
 
@@ -133,7 +131,7 @@ export function ChartsCard() {
       <div className="chart-block">
         <div className="chart-head">
           <div>
-            <h2>Level dan status pompa</h2>
+            <h2>Level dan setpoint</h2>
             <p className="hint">Jarak sensor ke permukaan air (cm). Sumbu dibalik: garis naik berarti air bertambah. {RANGES.find((r) => r.min === rangeMin)?.label} terakhir</p>
           </div>
           <Legend items={[{ key: 'level_cm' }]} />
@@ -141,17 +139,16 @@ export function ChartsCard() {
         <TimeChart {...common} height={210} yDomain={[0, L.emptyCm]} yTicks={[0, 5, 10, 15, 20]} reversed
           series={[{ key: 'level_cm' }]}
           refs={[
-            { y: onCm, label: `Batas nyala ${num(onCm, 1)} cm` },
-            { y: offCm, label: `Batas mati ${num(offCm, 1)} cm` },
+            { y: cmFromLevelPct(sp), label: `Setpoint ${num(sp)}% (${num(cmFromLevelPct(sp), 1)} cm)`, tone: 'ok' },
             { y: L.emergencyCm, label: `Darurat penuh ${L.emergencyCm} cm`, tone: 'bad' },
             { y: L.minSellCm, label: `Min. jual ${L.minSellCm} cm`, tone: 'bad' },
           ]} />
       </div>
       <div className="chart-block">
-        <h2>Status pompa</h2>
-        <p className="hint">ON bila jarak ≥ batas nyala, OFF bila jarak ≤ batas mati. Jeda minimal {LIMITS.pump.minSwitchMs / 1000} s sebelum menyala lagi</p>
-        <TimeChart {...common} height={90} yDomain={[0, 1]} yTicks={[0, 1]} yFormat={(v) => (v ? 'ON' : 'OFF')}
-          series={[{ key: 'pump', step: true }]} />
+        <h2>PWM pompa (%)</h2>
+        <p className="hint">Keluaran PID setelah pemetaan ke PWM {LIMITS.pid.pwmMinPct}–100%. 0% berarti pompa OFF, jeda minimal {LIMITS.pump.minSwitchMs / 1000} s sebelum menyala lagi</p>
+        <TimeChart {...common} height={90} yDomain={[0, 100]} yTicks={[0, 50, 100]}
+          series={[{ key: 'pwm_pct', step: true }]} />
       </div>
       <div className="chart-pair">
         <div>

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { LIMITS, levelPctFromCm } from '../contract';
+import { LIMITS, cmFromLevelPct } from '../contract';
 import { num } from '../lib/format';
 import { levelBadge, phBadge, tdsBadge, type Badge } from '../lib/status';
 import { useConn, useStore } from '../state/store';
@@ -23,8 +23,7 @@ export function Kpis() {
   const t = useStore((s) => s.latest);
   const txs = useStore((s) => s.txs);
   const attrs = useStore((s) => s.attrs);
-  const onCm = attrs.pump_on_cm ?? LIMITS.level.onCm;
-  const offCm = attrs.pump_off_cm ?? LIMITS.level.offCm;
+  const sp = attrs.setpoint_pct ?? LIMITS.pid.setpointPct;
   const monitorOnly = !attrs.quality_interlock;
   const calib = attrs.quality_calibrated ? '' : ', belum dikalibrasi';
   const conn = useConn();
@@ -39,12 +38,11 @@ export function Kpis() {
   return (
     <div className="kpis">
       <Kpi label="Level tangki olahan" stale={stale} badge={has(t.level_cm) ? levelBadge(t.level_cm) : null}
-        foot={<>Pompa nyala ≥ {num(onCm, 1)} cm, mati ≤ {num(offCm, 1)} cm. Jarak sensor ke air: makin kecil makin penuh</>}>
+        foot={<>Setpoint PID {num(sp)}% ({num(cmFromLevelPct(sp), 1)} cm). Jarak sensor ke air: makin kecil makin penuh</>}>
         <div className="kpi-value num">{num(t.level_cm, 1)}<small>cm</small> <span className="kpi-sub">{num(t.level_pct)}%</span></div>
         <div className="bar" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={t.level_pct} aria-label="Level tangki (persen)">
           <div className="bar-fill" style={{ width: pct(t.level_pct ?? 0, 0, 100) }} />
-          <div className="bar-mark" style={{ left: pct(levelPctFromCm(onCm), 0, 100) }} title={`Batas nyala ${onCm} cm`} />
-          <div className="bar-mark" style={{ left: pct(levelPctFromCm(offCm), 0, 100) }} title={`Batas mati ${offCm} cm`} />
+          <div className="bar-mark" style={{ left: pct(sp, 0, 100) }} title={`Setpoint ${sp}%`} />
         </div>
       </Kpi>
 

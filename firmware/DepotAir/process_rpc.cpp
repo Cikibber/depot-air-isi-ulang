@@ -35,9 +35,8 @@ const char* Process::validateParams(Rpc m, JsonVariantConst p) const {
       const char* s = p["mode"];
       return (s && (!strcmp(s, "AUTO") || !strcmp(s, "MANUAL"))) ? nullptr : "Mode harus AUTO atau MANUAL";
     }
-    case Rpc::setLevelThresholds:
-      if (!isNum(p["on_cm"]) || !isNum(p["off_cm"])) return "Batas nyala dan batas mati harus berupa angka";
-      return validateThresholds(p["on_cm"].as<float>(), p["off_cm"].as<float>());
+    case Rpc::setSetpoint:
+      return isNum(p["value"]) && setpointValid(p["value"].as<float>()) ? nullptr : "Setpoint level harus 30 sampai 70 %";
     case Rpc::setTariff:
       return isPosInt(p["rp_per_l"]) ? nullptr : "Tarif harus bilangan bulat positif";
     case Rpc::setTargetVolume:
@@ -73,12 +72,10 @@ const char* Process::execute(Rpc m, JsonVariantConst p, JsonObject applied) {
       applied["mode"] = contract::MODE_NAMES[static_cast<int>(mode_)];
       return nullptr;
     }
-    case Rpc::setLevelThresholds:
-      onCm_ = p["on_cm"].as<float>();
-      offCm_ = p["off_cm"].as<float>();
-      sink_.onChanged(CH_THRESH);
-      applied["pump_on_cm"] = onCm_;
-      applied["pump_off_cm"] = offCm_;
+    case Rpc::setSetpoint:
+      setpoint_ = p["value"].as<float>();
+      sink_.onChanged(CH_SETPOINT);
+      applied["setpoint_pct"] = setpoint_;
       return nullptr;
     case Rpc::setTariff:
       tariff_ = p["rp_per_l"].as<int32_t>();

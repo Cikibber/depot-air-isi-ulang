@@ -1,5 +1,5 @@
-// HANDOFF_PERUBAHAN_DESAIN.md: histeresis pompa (jarak cm), pengaman, distribusi, transaksi isi galon.
-// Ambang bawaan: nyala >= 12 cm, mati <= 7 cm, darurat <= 5 cm, minimal jual <= 16 cm.
+// HANDOFF_PERUBAHAN_DESAIN.md: PID pompa, pengaman, distribusi, transaksi isi galon.
+// Setpoint bawaan 60 % (9 cm). Ambang: darurat <= 5 cm, minimal jual <= 16 cm.
 #include <unity.h>
 
 #include "../support/recorder.h"
@@ -16,21 +16,64 @@ static void boot_stopped_pompa_off() {
   ASSERT_DIST(DITAHAN, p);
 }
 
-static void histeresis_nyala_dan_mati() {
+static void pid_hitungan_dan_anti_windup() {
+  Pid c(3.0f, 0.05f, 0.0f);
+  // e = 10: U = 3 x 10 + 0,05 x 10 x 0,2 = 30,1
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 30.1f, c.step(60, 50, 0.2f));
+  c.reset();
+  for (int i = 0; i < 1000; i++) TEST_ASSERT_EQUAL_FLOAT(100, c.step(60, 20, 0.2f));  // e = 40: jenuh 100 %
+  TEST_ASSERT_EQUAL_FLOAT(0, c.integral);
+  for (int i = 0; i < 1000; i++) TEST_ASSERT_EQUAL_FLOAT(0, c.step(60, 80, 0.2f));    // di atas setpoint: 0
+  TEST_ASSERT_EQUAL_FLOAT(0, c.integral);
+  Pid d(0, 0, 2.0f);                  // D dari PV: perubahan setpoint tidak menimbulkan lonjakan
+  d.step(50, 50, 0.2f);
+  TEST_ASSERT_EQUAL_FLOAT(0, d.step(70, 50, 0.2f));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 10, d.step(70, 49, 0.2f));
+}
+
+static void pemetaan_pwm_minimum() {
+  TEST_ASSERT_EQUAL_FLOAT(0, pidToPwm(1.9f, 35, 2));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 36.3f, pidToPwm(2, 35, 2));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 67.5f, pidToPwm(50, 35, 2));
+  TEST_ASSERT_EQUAL_FLOAT(100, pidToPwm(100, 35, 2));
+}
+
+static void pid_mengatur_pwm_menurut_level() {
   Recorder r;
   Process p(hwNone(), r);
   run(p, normal(14), 1);
-  TEST_ASSERT_TRUE(rpc(p, "start")["ok"]);
-  run(p, normal(14), 0.2f);
-  TEST_ASSERT_TRUE(p.pumpOn());       // jarak >= 12: air rendah
-  run(p, normal(10), 2);
-  TEST_ASSERT_TRUE(p.pumpOn());       // di antara 7 dan 12: tetap ON
-  run(p, normal(7), 2);
-  TEST_ASSERT_FALSE(p.pumpOn());      // jarak <= 7: OFF
-  run(p, normal(10), 2);
-  TEST_ASSERT_FALSE(p.pumpOn());      // di antara: tetap OFF
-  run(p, normal(12), 1);
+  rpc(p, "start");
+  run(p, normal(14), 0.2f);           // 35 %, error 25 %: U = 75,25
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 75.25f, p.pidOut());
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 83.9f, p.pwmPct());
+  run(p, normal(10), 1);              // lebih dekat ke setpoint: PWM turun
   TEST_ASSERT_TRUE(p.pumpOn());
+  TEST_ASSERT_TRUE(p.pwmPct() < 60);
+  run(p, normal(7.5f), 1);            // 67,5 %: di atas setpoint
+  TEST_ASSERT_FALSE(p.pumpOn());
+  TEST_ASSERT_EQUAL_FLOAT(0, p.pwmPct());
+}
+
+static void output_kecil_level_tetap_bukan_fault() {
+  Recorder r;
+  Process p(hwNone(), r);
+  run(p, normal(9.1f), 1);            // 59,5 %: PID menahan level dengan output kecil
+  rpc(p, "start");
+  run(p, normal(9.1f), 300);
+  ASSERT_RUN(RUNNING, p);
+  TEST_ASSERT_TRUE(p.pumpOn());
+}
+
+static void pompa_rusak_di_dekat_setpoint_tetap_fault() {
+  Recorder r;
+  Process p(hwNone(), r);
+  run(p, normal(11), 1);              // 50 %: U awal 30, integral naik 0,5 %/s
+  rpc(p, "start");
+  run(p, normal(11), 90);
+  ASSERT_RUN(RUNNING, p);
+  run(p, normal(11), 150);
+  ASSERT_RUN(FAULT, p);
+  TEST_ASSERT_EQUAL_FLOAT(0, p.pwmPct());
 }
 
 static void jeda_3_detik_sebelum_nyala_lagi() {
@@ -41,7 +84,7 @@ static void jeda_3_detik_sebelum_nyala_lagi() {
   TEST_ASSERT_TRUE(p.pumpOn());
   run(p, normal(7), 1);               // OFF langsung
   TEST_ASSERT_FALSE(p.pumpOn());
-  run(p, normal(13), 1.2f);           // median sudah >= 12, tetapi belum 3 s sejak OFF
+  run(p, normal(13), 1.2f);           // PID sudah minta ON, tetapi belum 3 s sejak OFF
   TEST_ASSERT_FALSE(p.pumpOn());
   run(p, normal(13), 2);
   TEST_ASSERT_TRUE(p.pumpOn());
@@ -69,7 +112,7 @@ static void darurat_penuh_di_semua_mode() {
   TEST_ASSERT_FALSE(p.pumpOn());
   TEST_ASSERT_TRUE(p.alarmActive(Alarm::LEVEL_FULL));
   TEST_ASSERT_FALSE(rpc(p, "manualPump", R"({"on":true})")["ok"]);
-  run(p, normal(6.5f), 1);            // belum di atas batas mati 7 cm: masih aktif
+  run(p, normal(6.5f), 1);            // belum di atas 7 cm: masih aktif
   TEST_ASSERT_TRUE(p.alarmActive(Alarm::LEVEL_FULL));
   run(p, normal(7.5f), 1);
   TEST_ASSERT_FALSE(p.alarmActive(Alarm::LEVEL_FULL));
@@ -114,9 +157,9 @@ static void pompa_tanpa_turun_1cm_120s_fault() {
   Process p(hwNone(), r);
   run(p, normal(14), 1);
   rpc(p, "start");
-  run(p, normal(14), 119);
+  run(p, normal(14), 119);           // output >= 80 % tercapai beberapa detik setelah start
   ASSERT_RUN(RUNNING, p);
-  run(p, normal(13.5f), 2);           // turun hanya 0,5 cm
+  run(p, normal(13.8f), 10);           // turun hanya 0,2 cm
   ASSERT_RUN(FAULT, p);
   TEST_ASSERT_TRUE(p.alarmActive(Alarm::PUMP_NO_RISE));
   TEST_ASSERT_FALSE(p.pumpOn());
@@ -130,7 +173,7 @@ static void jendela_pump_no_rise_direset_tiap_turun_1cm() {
   float cm = 16;
   for (int i = 0; i < 4; i++) { run(p, normal(cm), 100); cm -= 1.0f; }  // 400 s, turun 1 cm tiap 100 s
   ASSERT_RUN(RUNNING, p);
-  TEST_ASSERT_TRUE(p.pumpOn());       // 13 cm: masih di atas batas nyala
+  TEST_ASSERT_TRUE(p.pumpOn());       // 13 cm: masih di bawah setpoint
 }
 
 static void kualitas_hanya_monitoring() {
@@ -309,19 +352,25 @@ static void telemetri_kunci_baru() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.5f, t["ph_v"].as<float>());
   TEST_ASSERT_EQUAL_STRING("OFF", t["pump_cmd"]);
   TEST_ASSERT_TRUE(t["volume_tx_l"].is<float>());
-  TEST_ASSERT_FALSE(t["pwm_pct"].is<float>());
-  TEST_ASSERT_FALSE(t["setpoint_pct"].is<float>());
+  TEST_ASSERT_EQUAL_FLOAT(0, t["pwm_pct"].as<float>());
+  TEST_ASSERT_TRUE(t["pid_out_pct"].is<float>());
   JsonDocument a;
   p.writeAttributes(a.to<JsonObject>(), 0xFFFFFFFF);
-  TEST_ASSERT_EQUAL_FLOAT(12, a["pump_on_cm"].as<float>());
-  TEST_ASSERT_EQUAL_FLOAT(7, a["pump_off_cm"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(60, a["setpoint_pct"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(3, a["pid_kp"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(0.05f, a["pid_ki"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(0, a["pid_kd"].as<float>());
   TEST_ASSERT_EQUAL_FLOAT(125, a["flow_pulses_per_l"].as<float>());
 }
 
 int main() {
   UNITY_BEGIN();
   RUN_TEST(boot_stopped_pompa_off);
-  RUN_TEST(histeresis_nyala_dan_mati);
+  RUN_TEST(pid_hitungan_dan_anti_windup);
+  RUN_TEST(pemetaan_pwm_minimum);
+  RUN_TEST(pid_mengatur_pwm_menurut_level);
+  RUN_TEST(output_kecil_level_tetap_bukan_fault);
+  RUN_TEST(pompa_rusak_di_dekat_setpoint_tetap_fault);
   RUN_TEST(jeda_3_detik_sebelum_nyala_lagi);
   RUN_TEST(median_5_bacaan_menahan_satu_lonjakan);
   RUN_TEST(darurat_penuh_di_semua_mode);

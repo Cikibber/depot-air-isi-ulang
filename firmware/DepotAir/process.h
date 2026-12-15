@@ -1,4 +1,4 @@
-// Mesin proses depot (HANDOFF_PERUBAHAN_DESAIN.md): pompa ON/OFF dengan histeresis jarak HC-SR04,
+// Mesin proses depot (HANDOFF_PERUBAHAN_DESAIN.md): pompa PWM dengan PID level (HC-SR04),
 // pengaman level/pompa, status distribusi, transaksi, dan RPC.
 // Logika murni (tanpa Arduino), dimiliki SATU task kontrol. Diuji dengan `pio test -e native`.
 #pragma once
@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "config.h"
 #include "contract.h"
+#include "pid.h"
 
 using contract::Alarm;
 using contract::DistStatus;
@@ -37,19 +38,19 @@ class EventSink {
 constexpr int MAX_CARDS = 8;
 struct Card { char name[24]; int32_t balance; };
 
-/** Alasan penolakan ambang level, atau nullptr. Sama dengan validateThresholds() di src/contract.ts. */
-const char* validateThresholds(float onCm, float offCm);
+/** Setpoint level (%) dalam rentang yang diizinkan. Sama dengan setSetpoint di src/contract.ts. */
+bool setpointValid(float pct);
 
 class Process {
  public:
   // bit perubahan (atribut klien dan/atau NVS)
-  static constexpr uint32_t CH_THRESH = 1, CH_TARIFF = 2, CH_TARGET = 4, CH_BALANCES = 8,
+  static constexpr uint32_t CH_SETPOINT = 1, CH_TARIFF = 2, CH_TARGET = 4, CH_BALANCES = 8,
                             CH_MODE = 32, CH_HW = 64;
 
   Process(const HwFlags& hw, EventSink& sink);
 
   // ----- state awal dari NVS (dipanggil sebelum tick pertama) -----
-  void loadSettings(Mode mode, float onCm, float offCm, int32_t tariff, float targetL);
+  void loadSettings(Mode mode, float setpointPct, int32_t tariff, float targetL);
   bool addCard(const char* name, int32_t balance);
 
   /** Satu siklus kontrol. nowMs = epoch ms (0 bila waktu belum sinkron). */
@@ -71,12 +72,14 @@ class Process {
 
   // ----- keluaran -----
   bool pumpOn() const { return pump_; }
+  /** Duty PWM pompa (0..100 %); selalu 0 bila pompa OFF. */
+  float pwmPct() const { return pump_ ? pwm_ : 0; }
+  float pidOut() const { return pidOut_; }
   bool valveOpen() const { return valve_; }
   bool haveLevel() const { return haveLevel_; }
   float levelCm() const { return levelCm_; }
   float levelPct() const;
-  float onCm() const { return onCm_; }
-  float offCm() const { return offCm_; }
+  float setpointPct() const { return setpoint_; }
   RunState runState() const { return run_; }
   Mode mode() const { return mode_; }
   DistStatus distStatus() const { return dist_; }
@@ -106,8 +109,7 @@ class Process {
   EventSink& sink_;
 
   // setelan
-  float onCm_ = JARAK_POMPA_NYALA_CM;
-  float offCm_ = JARAK_POMPA_MATI_CM;
+  float setpoint_ = SETPOINT_DEFAULT_PCT;
   Mode mode_ = Mode::AUTO;
   int32_t tariff_ = TARIFF_DEFAULT_RP;
   float targetL_ = TARGET_VOLUME_DEFAULT_L;
@@ -115,6 +117,8 @@ class Process {
   // state
   RunState run_ = RunState::STOPPED;   // boot: STOPPED, butuh start
   bool pump_ = false, manualOn_ = false, valve_ = false;
+  Pid pid_{contract::limits::pid_kp, contract::limits::pid_ki, contract::limits::pid_kd};
+  float pidOut_ = 0, pwm_ = 0;         // output PID U dan duty PWM (%)
   float lastSwitchT_ = -1e9f;          // waktu (s) perubahan pompa terakhir, untuk POMPA_JEDA_MS
   float t_ = 0;                        // detik sejak boot (waktu kontrol)
   int64_t now_ = 0;
@@ -159,7 +163,7 @@ class Process {
   void setPump(bool want);
   void updateLevel(const SensorInput& in);
   void updateQuality(const SensorInput& in);
-  void updatePump();
+  void updatePump(float dt);
   void updateDist();
   bool qualityOk() const;
   const char* startTx(int card, float target);

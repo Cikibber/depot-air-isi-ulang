@@ -32,13 +32,13 @@ Setelah mengubah `.env`, hentikan lalu jalankan ulang `npm run dev`.
 
 - Header menampilkan label "Mode demo, data simulasi".
 - Simulator (`src/data/mock/sim.ts`) memakai aturan yang sama dengan firmware (`firmware/DepotAir/process.cpp`):
-  - pompa ON/OFF dengan histeresis jarak HC-SR04 (nyala ≥ 12 cm, mati ≤ 7 cm, darurat ≤ 5 cm, jeda 3 s);
+  - PID level (Kp 3, Ki 0,05, Kd 0, setpoint 60 %) yang mengatur PWM pompa 35–100 %, darurat ≤ 5 cm, jeda 3 s;
   - median 5 bacaan;
-  - `PUMP_NO_RISE` 120 s;
+  - `PUMP_NO_RISE` 120 s (hanya saat output ≥ 80 %);
   - valve hanya bila jarak ≤ 16 cm, ditutup oleh target, STOP, fault, level rendah, `FLOW_NONE`, atau 60 s;
   - TDS/pH hanya monitoring (`quality_interlock = false`);
   - validasi RPC yang sama dengan tabel 4.5.
-- Saat dibuka, simulator mengisi histori 60 menit terakhir, jadi grafik "Level dan status pompa" langsung berisi.
+- Saat dibuka, simulator mengisi histori 60 menit terakhir, jadi grafik "Level dan setpoint" langsung berisi.
   Rentang 6 dan 24 jam hanya berisi 60 menit itu.
 - Tombol **Simulator** di kiri bawah membuka beberapa aksi:
   - memicu skenario: TDS > 300, pH keluar rentang, sensor level gagal, pompa tidak menaikkan air, valve tanpa aliran, perangkat terputus 30 detik;
@@ -46,7 +46,7 @@ Setelah mengubah `.env`, hentikan lalu jalankan ulang `npm run dev`.
   - menempel kartu pelanggan (transaksi volume target, potong saldo);
   - beralih ke preset hw "wiring saat ini" (valve + LCD + RFID, tanpa tombol STOP).
 - Percepat fisika dengan `?speed=10` di URL. Waktu di grafik tetap waktu dinding. Sesi operator tetap berjalan di waktu nyata.
-- Asumsi plant mock (bukan aturan firmware): ada pemakaian kontinu 0,03 cm/s selama RUNNING supaya pompa bersiklus.
+- Asumsi plant mock (bukan aturan firmware): ada pemakaian kontinu 0,03 cm/s selama RUNNING supaya PID terus bekerja.
 
 ### Mode `thingsboard`
 
@@ -98,9 +98,10 @@ Keputusan yang disepakati di luar teks spesifikasi:
 - STOP saat perangkat terputus: tombol tetap bisa diklik, tetapi tidak dikirim (toast "tidak terkirim"). Perintah tidak di-antre.
 - Saat FAULT, semua perintah selain `stop` dan `resetFault` ditolak (kriteria selesai bagian 8).
 - Badge level dari jarak: ≤ 5 cm Penuh, > 16 cm Rendah. TDS/pH berlabel "Monitoring" selama `quality_interlock = false`.
-- `setLevelThresholds` ditolak bila batas mati ≤ 5 cm, selisih nyala − mati < 3 cm, atau batas nyala > 21 cm.
-- Jendela `PUMP_NO_RISE` (120 s) direset setiap jarak turun ≥ 1 cm. `LEVEL_FULL` hilang setelah jarak naik di atas batas mati.
-- Boot: STOPPED, butuh START. Batas nyala/mati disimpan di NVS.
+- `setSetpoint` ditolak di luar 30 sampai 70 %.
+- `PUMP_NO_RISE` hanya diawasi saat output ≥ 80 %, karena PID wajar menahan level tetap dengan output kecil.
+  Jendela 120 s direset setiap jarak turun ≥ 1 cm. `LEVEL_FULL` hilang setelah jarak naik di atas 7 cm.
+- Boot: STOPPED, butuh START. Setpoint disimpan di NVS.
 - Jeda 3 s pompa hanya berlaku saat akan menyala; mati selalu langsung.
 - Isi galon dari dashboard (`dispense`): kartu "Manual (dashboard)", `cost_rp` = tarif × volume (dicatat), saldo tidak dipotong.
 - Volume target maksimum 2 L (`LIMITS.targetVolumeMaxL`).

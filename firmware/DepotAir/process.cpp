@@ -8,8 +8,9 @@ namespace L = contract::limits;
 using contract::TxResult;
 
 static_assert(JARAK_PENUH_DARURAT_CM >= L::level_emergencyMinCm, "JARAK_PENUH_DARURAT_CM tidak boleh di bawah 5 cm");
-static_assert(JARAK_POMPA_NYALA_CM - JARAK_POMPA_MATI_CM >= L::level_minGapCm, "selisih nyala - mati minimal 3 cm");
-static_assert(JARAK_POMPA_MATI_CM > JARAK_PENUH_DARURAT_CM, "batas mati harus di atas batas darurat");
+static_assert(JARAK_PENUH_LEPAS_CM > JARAK_PENUH_DARURAT_CM, "batas lepas harus di atas batas darurat");
+static_assert(TANK_EMPTY_CM - L::pid_setpointMaxPct / 100 * (TANK_EMPTY_CM - TANK_FULL_CM) > JARAK_PENUH_DARURAT_CM,
+              "setpoint maksimum harus di bawah level darurat penuh");
 
 // Prioritas alarm_code (satu alarm aktif yang dilaporkan), sama dengan simulator dashboard.
 static const Alarm ALARM_PRIORITY[] = {
@@ -22,19 +23,15 @@ static void copyStr(char* dst, size_t n, const char* src) {
   dst[n - 1] = '\0';
 }
 
-const char* validateThresholds(float onCm, float offCm) {
-  if (!isfinite(onCm) || !isfinite(offCm)) return "Batas nyala dan batas mati harus berupa angka";
-  if (offCm <= L::level_emergencyCm) return "Batas mati harus lebih dari 5 cm (batas darurat)";
-  if (onCm - offCm < L::level_minGapCm) return "Batas nyala harus minimal 3 cm lebih besar dari batas mati";
-  if (onCm > L::level_emptyCm) return "Batas nyala maksimum 21 cm (tangki kosong)";
-  return nullptr;
+bool setpointValid(float pct) {
+  return isfinite(pct) && pct >= L::pid_setpointMinPct && pct <= L::pid_setpointMaxPct;
 }
 
 Process::Process(const HwFlags& hw, EventSink& sink) : hw_(hw), sink_(sink) {}
 
-void Process::loadSettings(Mode mode, float onCm, float offCm, int32_t tariff, float targetL) {
+void Process::loadSettings(Mode mode, float setpointPct, int32_t tariff, float targetL) {
   mode_ = mode;
-  if (!validateThresholds(onCm, offCm)) { onCm_ = onCm; offCm_ = offCm; }
+  if (setpointValid(setpointPct)) setpoint_ = setpointPct;
   if (tariff > 0) tariff_ = tariff;
   if (targetL > 0 && targetL <= L::targetVolumeMaxL) targetL_ = targetL;
 }
@@ -113,7 +110,7 @@ void Process::tick(const SensorInput& in, float dt, int64_t nowMs) {
 
   updateLevel(in);
   updateQuality(in);
-  updatePump();
+  updatePump(dt);
 
   updateDist();
   stepTransaction(in, dt);
@@ -141,9 +138,9 @@ void Process::updateLevel(const SensorInput& in) {
   }
   if (!haveLevel_) return;
   levelOk_ = levelCm_ <= JARAK_MIN_JUAL_CM;
-  // Darurat penuh: aktif di <= 5 cm, hilang setelah jarak naik lagi di atas batas mati.
+  // Darurat penuh: aktif di <= 5 cm, hilang setelah jarak naik lagi di atas 7 cm.
   if (levelCm_ <= JARAK_PENUH_DARURAT_CM) full_ = true;
-  else if (levelCm_ > offCm_) full_ = false;
+  else if (levelCm_ > JARAK_PENUH_LEPAS_CM) full_ = false;
   setAlarm(Alarm::LEVEL_FULL, full_);
 }
 
@@ -168,21 +165,25 @@ void Process::updateQuality(const SensorInput& in) {
 
 bool Process::qualityOk() const { return tdsQ_ == Q::OK && phQ_ == Q::OK; }
 
-/** HANDOFF 2.1: histeresis jarak di AUTO, manualPump di MANUAL; pengaman berlaku di semua mode. */
-void Process::updatePump() {
-  bool want = pump_;
-  if (run_ != RunState::RUNNING || !haveLevel_) want = false;
-  else if (mode_ == Mode::AUTO) {
-    if (levelCm_ >= onCm_) want = true;          // air rendah (jarak besar)
-    else if (levelCm_ <= offCm_) want = false;   // air cukup (jarak kecil)
+/** PID level -> PWM di AUTO, manualPump (PWM 100 %) di MANUAL; pengaman berlaku di semua mode. */
+void Process::updatePump(float dt) {
+  if (full_) manualOn_ = false;
+  const bool allowed = run_ == RunState::RUNNING && haveLevel_ && !full_;
+  if (allowed && mode_ == Mode::AUTO) {
+    pidOut_ = pid_.step(setpoint_, levelPct(), dt);
+    pwm_ = pidToPwm(pidOut_, PWM_MIN_PCT, L::pid_offBelowPct);
   } else {
-    want = manualOn_;
+    pid_.reset();
+    pidOut_ = 0;
+    pwm_ = allowed && manualOn_ ? 100.0f : 0.0f;
   }
-  if (full_) { want = false; manualOn_ = false; }
-  setPump(want);
+  setPump(pwm_ > 0);
 
-  // PUMP_NO_RISE: pompa ON selama POMPA_MAKS_DETIK tanpa jarak turun >= POMPA_MIN_TURUN_CM
-  if (pump_ && run_ == RunState::RUNNING) {
+  // PUMP_NO_RISE: output besar selama POMPA_MAKS_DETIK tanpa jarak turun >= POMPA_MIN_TURUN_CM.
+  // Output kecil tidak diawasi: di sekitar setpoint PID memang menahan level tetap. Bila pompa rusak,
+  // integral menaikkan output sampai batas ini sehingga fault tetap muncul.
+  const float effort = mode_ == Mode::AUTO ? pidOut_ : pwm_;
+  if (pump_ && run_ == RunState::RUNNING && effort >= L::pump_noRiseMinOutPct) {
     if (!noRiseTracking_) { noRiseTracking_ = true; noRiseSince_ = t_; noRiseRefCm_ = levelCm_; }
     else if (levelCm_ <= noRiseRefCm_ - POMPA_MIN_TURUN_CM) { noRiseSince_ = t_; noRiseRefCm_ = levelCm_; }
     else if (t_ - noRiseSince_ >= POMPA_MAKS_DETIK) raiseFault(Alarm::PUMP_NO_RISE);
@@ -305,6 +306,8 @@ void Process::writeTelemetry(JsonObject o) const {
   o[T::ph_v] = r2(phV_);
   o[T::flow_lpm] = r2(flow_);
   o[T::volume_tx_l] = r2(txVolume());
+  o[T::pid_out_pct] = r1(pidOut_);
+  o[T::pwm_pct] = r1(pwmPct());
   o[T::mode] = contract::MODE_NAMES[static_cast<int>(mode_)];
   o[T::run_state] = contract::RUNSTATE_NAMES[static_cast<int>(run_)];
   o[T::pump_cmd] = contract::PUMPCMD_NAMES[static_cast<int>(pump_ ? contract::PumpCmd::ON : contract::PumpCmd::OFF)];
@@ -317,7 +320,7 @@ void Process::writeTelemetry(JsonObject o) const {
 
 void Process::writeAttributes(JsonObject o, uint32_t mask) const {
   namespace A = contract::attr;
-  if (mask & CH_THRESH) { o[A::pump_on_cm] = onCm_; o[A::pump_off_cm] = offCm_; }
+  if (mask & CH_SETPOINT) o[A::setpoint_pct] = setpoint_;
   if (mask & CH_TARIFF) o[A::tariff_rp_per_l] = tariff_;
   if (mask & CH_TARGET) o[A::target_volume_l] = targetL_;
   if (mask & CH_BALANCES) {
@@ -331,6 +334,9 @@ void Process::writeAttributes(JsonObject o, uint32_t mask) const {
     h[contract::hw::lcd] = hw_.lcd;
     h[contract::hw::stop_btn] = hw_.stop_btn;
     o[A::fw_version] = FW_VERSION;
+    o[A::pid_kp] = pid_.kp;
+    o[A::pid_ki] = pid_.ki;
+    o[A::pid_kd] = pid_.kd;
     o[A::flow_pulses_per_l] = FLOW_PULSES_PER_L;
     o[A::quality_calibrated] = QUALITY_CALIBRATED != 0;
     o[A::quality_interlock] = QUALITY_INTERLOCK != 0;

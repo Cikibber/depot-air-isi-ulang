@@ -1,5 +1,7 @@
 # Handoff: Perubahan Desain Hardware (berlaku mulai sekarang)
 
+> **Pembaruan 2026-12-15:** pompa kembali memakai PID dengan PWM (Kp 3, Ki 0,05, Kd 0, setpoint 60 %). Bagian histeresis ON/OFF di dokumen ini tidak berlaku lagi; lihat `DASHBOARD_SPEC.md` dan `firmware/TESTING.md`.
+
 Dokumen ini **menggantikan** bagian yang bertentangan di `FIRMWARE_SPEC.md` dan `DASHBOARD_SPEC.md`. Bagian lain di kedua spesifikasi tetap berlaku. Jika ada konflik, dokumen ini yang menang.
 
 ## Ringkasan perubahan

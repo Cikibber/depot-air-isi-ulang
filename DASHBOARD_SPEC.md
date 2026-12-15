@@ -75,7 +75,7 @@ Username dan password operator diisi di halaman login, tidak disimpan di `.env`.
 | TDS | Gravity TDS | GPIO35 (ADC1) | Terpasang |
 | pH | PH-4502C | GPIO36 / VP (ADC1) | Terpasang |
 | Debit distribusi | YF-S201 | GPIO27 (pulsa) | Terpasang |
-| Pompa 12 V | Modul MOSFET, ON/OFF, aktif HIGH | GPIO32 | Terpasang |
+| Pompa 12 V | Modul MOSFET, PWM 1 kHz, aktif HIGH | GPIO32 | Terpasang |
 | Valve + relay | Relay K2 (IN2), aktif LOW, kontak NO | GPIO33 | Terpasang |
 | Tombol STOP | Push button | GPIO13 | Tidak dipakai |
 | LCD 16x2 I2C | LCD | SDA GPIO16, SCL GPIO17 | Terpasang |
@@ -104,7 +104,9 @@ Bagian ini juga menjadi pegangan tim firmware. Tulis ulang sebagai `src/contract
 | `volume_tx_l` | number | L | Volume transaksi berjalan; 0 bila tidak ada |
 | `mode` | string | `AUTO` \| `MANUAL` | |
 | `run_state` | string | `RUNNING` \| `STOPPED` \| `FAULT` | |
-| `pump_cmd` | string | `ON` \| `OFF` | Status perintah, bukan konfirmasi fisik |
+| `pump_cmd` | string | `ON` \| `OFF` | Status perintah, bukan konfirmasi fisik. `ON` bila `pwm_pct` > 0 |
+| `pid_out_pct` | number | % (0 sampai 100) | Output PID; 0 di mode MANUAL |
+| `pwm_pct` | number | % (0 atau 35 sampai 100) | Duty PWM pompa setelah pemetaan PWM minimum |
 | `valve_cmd` | string | `OPEN` \| `CLOSED` | Status perintah, bukan konfirmasi fisik |
 | `dist_status` | string | `SIAP` \| `DITAHAN` \| `BERJALAN` | Diputuskan ESP32 |
 | `dist_reason` | string | teks singkat | Alasan bila `DITAHAN`, mis. "TDS ≥ 300 mg/L" |
@@ -115,12 +117,13 @@ Bagian ini juga menjadi pegangan tim firmware. Tulis ulang sebagai `src/contract
 
 | Key | Contoh | Keterangan |
 | --- | --- | --- |
-| `pump_on_cm`, `pump_off_cm` | `12`, `7` | Batas histeresis pompa: nyala bila jarak ≥ on, mati bila jarak ≤ off |
+| `setpoint_pct` | `60` | Setpoint level PID (%) |
+| `pid_kp`, `pid_ki`, `pid_kd` | `3`, `0.05`, `0` | Parameter PID di firmware (hanya dibaca) |
 | `tariff_rp_per_l` | `500` | Tarif per liter |
 | `target_volume_l` | `1` | Volume target per transaksi |
 | `balances` | `{"Pelanggan 1": 24300}` | Saldo per kartu, dari NVS |
 | `hw` | `{"valve": true, "rfid": true, "lcd": true, "stop_btn": false}` | Perangkat yang sudah terpasang |
-| `fw_version` | `"0.5.0"` | Versi firmware |
+| `fw_version` | `"0.6.0"` | Versi firmware |
 | `flow_pulses_per_l` | `125` | Kalibrasi flow (YF-S201) |
 | `quality_calibrated` | `false` | pH/TDS sudah dikalibrasi |
 | `quality_interlock` | `false` | `false` = TDS/pH hanya monitoring, tidak menahan distribusi |
@@ -144,7 +147,7 @@ Bagian ini juga menjadi pegangan tim firmware. Tulis ulang sebagai `src/contract
 `cmd_log`: setiap perintah yang diproses perangkat (untuk jejak audit).
 
 ```json
-{ "ts": 1763430720000, "cmd_id": "uuid", "method": "setLevelThresholds", "ok": false, "reason": "Fault aktif" }
+{ "ts": 1763430720000, "cmd_id": "uuid", "method": "setSetpoint", "ok": false, "reason": "Fault aktif" }
 ```
 
 ### 4.4 Kode alarm
@@ -152,8 +155,8 @@ Bagian ini juga menjadi pegangan tim firmware. Tulis ulang sebagai `src/contract
 | Kode | Penyebab (proposal Tabel 2) | Efek di perangkat |
 | --- | --- | --- |
 | `LEVEL_SENSOR_FAIL` | Sensor level gagal terbaca 5 kali berturut-turut | Pompa OFF, valve CLOSED, fault |
-| `PUMP_NO_RISE` | Pompa ON 120 s tetapi jarak air tidak turun 1 cm (jendela direset tiap turun 1 cm) | Pompa OFF, fault |
-| `LEVEL_FULL` | Jarak ≤ 5 cm (80 %); hilang setelah jarak naik di atas batas mati | Pompa OFF (otomatis maupun manual) |
+| `PUMP_NO_RISE` | Output pompa ≥ 80 % selama 120 s tetapi jarak air tidak turun 1 cm (jendela direset tiap turun 1 cm) | Pompa OFF, fault |
+| `LEVEL_FULL` | Jarak ≤ 5 cm (80 %); hilang setelah jarak naik di atas 7 cm | Pompa OFF (otomatis maupun manual) |
 | `LEVEL_LOW_STOP` | Jarak > 16 cm (di bawah batas jual) saat transaksi | Valve CLOSED, transaksi dihentikan |
 | `TDS_HIGH` | TDS ≥ 300 mg/L, hanya bila `quality_interlock` | Valve CLOSED, distribusi ditahan |
 | `PH_OUT` | pH < 6,5 atau > 8,5, hanya bila `quality_interlock` | Valve CLOSED, distribusi ditahan |
@@ -169,7 +172,7 @@ Fault (`run_state = FAULT`) hanya bisa dihapus lewat `resetFault` oleh operator 
 Setiap permintaan menyertakan `cmd_id` (UUID) dan `expires_at` (epoch ms, sekarang + 30 s) supaya perintah lama atau ganda tidak dijalankan ulang. Jawaban perangkat selalu:
 
 ```json
-{ "ok": true, "reason": "", "applied": { "pump_on_cm": 12, "pump_off_cm": 7 } }
+{ "ok": true, "reason": "", "applied": { "setpoint_pct": 60 } }
 ```
 
 | Method | Params | Validasi di perangkat (dashboard memeriksa hal yang sama sebelum mengirim) | Butuh sesi operator? (hanya bila `OPERATOR_SESSION_REQUIRED`) |
@@ -177,7 +180,7 @@ Setiap permintaan menyertakan `cmd_id` (UUID) dan `expires_at` (epoch ms, sekara
 | `stop` | `{}` | Selalu diterima | Tidak |
 | `start` | `{}` | Ditolak bila fault aktif | Ya |
 | `setMode` | `{ "mode": "AUTO" \| "MANUAL" }` | Ditolak bila fault aktif | Ya |
-| `setLevelThresholds` | `{ "on_cm": n, "off_cm": n }` | Ditolak bila off ≤ 5 cm, on − off < 3 cm, atau on > 21 cm. Disimpan di NVS | Ya |
+| `setSetpoint` | `{ "value": n }` | Level 30 sampai 70 %. Disimpan di NVS | Ya |
 | `setTariff` | `{ "rp_per_l": >0 }` | Bilangan bulat positif | Ya |
 | `setTargetVolume` | `{ "liters": >0 }` | Maksimum mengikuti firmware (usul: 2 L) | Ya |
 | `topUp` | `{ "card": "Pelanggan 1", "amount_rp": >0 }` | Kartu harus terdaftar | Ya |
@@ -205,7 +208,7 @@ Gunakan `docs/mockup-dashboard.jpg` sebagai acuan susunan, jarak, warna, dan gay
 
 | Kartu | Isi | Badge |
 | --- | --- | --- |
-| Level tangki olahan | `level_cm` cm besar dan `level_pct` %; bar persen dengan dua penanda (batas nyala dan batas mati); teks batas | Normal / Penuh (jarak ≤ 5 cm) / Rendah (jarak > 16 cm) |
+| Level tangki olahan | `level_cm` cm besar dan `level_pct` %; bar persen dengan penanda setpoint; teks setpoint | Normal / Penuh (jarak ≤ 5 cm) / Rendah (jarak > 16 cm) |
 | TDS | `tds_mgl` mg/L dengan bar; teks "Monitoring, belum dikalibrasi" selama `quality_interlock = false` | "Monitoring"; bila interlock aktif: Normal (≤ 250) / Waspada / Tutup (≥ 300) |
 | pH | `ph` dengan skala; teks "Monitoring, belum dikalibrasi" dan `ph_v` | "Monitoring"; bila interlock aktif: Normal / Waspada / Tutup |
 | Debit distribusi | `flow_lpm` L/menit; saat mengisi "Terisi `volume_tx_l` L", selain itu "Volume transaksi terakhir" | "Tidak ada aliran" saat 0 dan valve CLOSED (keadaan normal, bukan error) |
@@ -215,8 +218,8 @@ Badge di kartu hanya **penanda visual** dari ambang Tabel 1. Status distribusi y
 
 ### 5.3 Grafik (kiri)
 
-1. **Level dan status pompa**: garis `level_cm` (sumbu Y 0 sampai 21 cm, dibalik supaya garis naik berarti air bertambah). Garis referensi: batas nyala dan batas mati (dari atribut `pump_on_cm`/`pump_off_cm`), darurat penuh 5 cm, minimal jual 16 cm.
-2. **Status pompa**: grafik tangga ON/OFF dari `pump_cmd`, dengan catatan aturan histeresis dan jeda 3 s.
+1. **Level dan setpoint**: garis `level_cm` (sumbu Y 0 sampai 21 cm, dibalik supaya garis naik berarti air bertambah). Garis referensi: setpoint (dari atribut `setpoint_pct`), darurat penuh 5 cm, minimal jual 16 cm.
+2. **PWM pompa**: grafik tangga 0–100 % dari `pwm_pct`, dengan catatan pemetaan PWM minimum dan jeda 3 s.
 3. **TDS dan pH**: wajib menurut proposal walaupun tidak ada di mockup. Buat dua grafik kecil berdampingan (satu sumbu per grafik, jangan dual-axis), dengan garis batas buka dan batas tutup.
 
 Pemilih rentang waktu di atas grafik: 15 menit, 40 menit (bawaan), 1 jam, 6 jam, 24 jam. Data historis diambil dari REST, lalu diperbarui live dari WebSocket. Grafik punya tooltip saat hover.
@@ -225,7 +228,7 @@ Pemilih rentang waktu di atas grafik: 15 menit, 40 menit (bawaan), 1 jam, 6 jam,
 
 - Mode: tombol segmen Otomatis / Manual (`setMode`).
 - START / STOP (`start` / `stop`).
-- Batas level pompa: input "Pompa nyala bila jarak ≥" dan "Pompa mati bila jarak ≤" (cm, nilai awal dari atribut), validasi sama dengan `setLevelThresholds`, tombol "Kirim ke ESP32".
+- Setpoint level (PID pompa): satu input % (nilai awal dari atribut), validasi sama dengan `setSetpoint`, tombol "Kirim". Kp/Ki/Kd hanya ditampilkan.
 - Isi galon: input volume (0,1 sampai 2 L) dan tombol "Buka valve" (`dispense`), aktif hanya bila `dist_status = SIAP`. Saat mengisi tampil volume berjalan. Bila `hw.valve = false`, tampil keadaan kosong.
 - Penjualan: tarif per liter (Rp) dan volume target (L, untuk transaksi kartu), masing-masing dikirim lewat RPC.
 - Pompa manual (hanya tampil di mode Manual): tombol Pompa ON / Pompa OFF (`manualPump { on }`).
@@ -242,13 +245,13 @@ Setiap pengiriman perintah: tombol menampilkan status memproses, lalu toast "Dit
 
 ### 5.6 Halaman tambahan
 
-Halaman Analisis respons PID dihapus (HANDOFF_PERUBAHAN_DESAIN.md): pompa kini ON/OFF dengan histeresis, tidak ada setpoint.
+Halaman Analisis respons PID tidak ada. Sejak 2026-12-15 pompa kembali memakai PID (PWM), menggantikan histeresis ON/OFF dari HANDOFF_PERUBAHAN_DESAIN.md.
 
 ### 5.7 Gaya visual
 
 - Latar krem terang, kartu putih dengan sudut membulat dan border tipis, warna utama hijau teal, STOP merah, aksi utama gelap (lihat mockup).
 - Font sans-serif geometris untuk judul dan angka besar, sans-serif biasa untuk teks.
-- Warna seri grafik tetap per data (level = teal, status pompa = cokelat/oranye). Warna status (hijau, kuning, merah) hanya untuk status, dan selalu disertai teks.
+- Warna seri grafik tetap per data (level = teal, PWM pompa = cokelat/oranye). Warna status (hijau, kuning, merah) hanya untuk status, dan selalu disertai teks.
 - Responsif: tampilan desktop seperti mockup; di layar sempit kartu dan panel ditumpuk satu kolom.
 
 ---
@@ -258,7 +261,7 @@ Halaman Analisis respons PID dihapus (HANDOFF_PERUBAHAN_DESAIN.md): pompa kini O
 Simulator dipakai untuk pengembangan dan demo tanpa alat. Ia harus berperilaku seperti firmware menurut proposal, supaya UI teruji pada kasus nyata.
 
 - Telemetri dikirim setiap 5 detik (boleh dipercepat dengan faktor waktu, mis. 10x, lewat pengaturan tersembunyi).
-- Model level sederhana: jarak air turun saat pompa ON, naik saat valve OPEN dan selama ada pemakaian. Pompa mengikuti histeresis yang sama dengan firmware: nyala ≥ batas nyala, mati ≤ batas mati, darurat ≤ 5 cm, jeda 3 s sebelum menyala lagi, median 5 bacaan, cuplik 200 ms.
+- Model level sederhana: jarak air turun saat pompa ON, naik saat valve OPEN dan selama ada pemakaian. Pompa mengikuti PID dan pemetaan PWM yang sama dengan firmware: darurat ≤ 5 cm, jeda 3 s sebelum menyala lagi, median 5 bacaan, cuplik 200 ms.
 - TDS sekitar 180 mg/L dan pH sekitar 7,4 dengan noise kecil.
 - Transaksi otomatis sesekali (mis. tiap 2 menit) dari "Pelanggan 1" dan "Pelanggan 2", hanya bila RFID terpasang, mengikuti syarat buka valve (jarak ≤ 16 cm, saldo cukup) dan potong saldo sesuai volume terukur.
 - Skenario yang bisa dipicu dari panel debug (hanya muncul di mode mock): TDS naik di atas 300, pH keluar rentang, sensor level gagal, pompa tidak menaikkan level, valve terbuka tanpa aliran, perangkat terputus 30 detik, sesi operator habis.
@@ -296,7 +299,7 @@ Dashboard dianggap selesai bila semua butir ini terpenuhi di mode `mock`, dan bu
 
 - [ ] Tampilan desktop sesuai mockup; tidak ada kartu atau grafik kekeruhan.
 - [ ] Indikator koneksi berubah ke "Data kedaluwarsa" dan "Perangkat terputus" saat skenario putus dijalankan; kontrol selain tampilan dinonaktifkan selama terputus.
-- [ ] Grafik level (cm) menunjukkan pompa bersiklus di antara batas nyala dan batas mati; grafik status pompa ON/OFF ikut berubah.
+- [ ] Grafik level (cm) menunjukkan level menuju dan bertahan di sekitar setpoint; grafik PWM pompa ikut berubah.
 - [ ] Batas level yang melanggar aturan (mati ≤ 5, selisih < 3, nyala > 21) tidak bisa dikirim dan ditolak perangkat.
 - [ ] Isi galon: valve OPEN, volume berjalan tampil, valve CLOSED di target, transaksi "Manual (dashboard)" tercatat tanpa potong saldo.
 - [ ] Skenario TDS > 300 atau pH di luar rentang (hanya bila `quality_interlock = true`): badge berubah, status distribusi "Ditahan" dengan alasan, alarm tercatat, transaksi yang sedang berjalan berstatus "Dihentikan".

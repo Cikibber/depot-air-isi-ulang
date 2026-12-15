@@ -12,9 +12,8 @@ export const ENV = {
   staleAfterS: Number(import.meta.env.VITE_STALE_AFTER_S) || 15,
 };
 
-/** Baris grafik. pump = 1 (ON) / 0 (OFF), diturunkan dari pump_cmd untuk grafik status pompa. */
-export type Row = { ts: number; pump?: number } & Partial<Record<SeriesKey, number>>;
-const pumpNum = (v: unknown) => (v === 'ON' ? 1 : v === 'OFF' ? 0 : undefined);
+/** Baris grafik. */
+export type Row = { ts: number } & Partial<Record<SeriesKey, number>>;
 export interface Toast { id: number; tone: 'ok' | 'bad' | 'warn'; title: string; text?: string }
 
 export interface State {
@@ -92,8 +91,6 @@ function onMsg(m: SourceMsg) {
     const row: Row = { ts: m.ts };
     let has = false;
     for (const k of SERIES_KEYS) if (typeof v[k] === 'number') { row[k] = v[k] as number; has = true; }
-    const pump = pumpNum(v.pump_cmd);
-    if (pump !== undefined) { row.pump = pump; has = true; }
     if (has) {
       const cut = m.ts - MAX_ROWS_MS;
       patch.rows = [...s.rows.filter((r) => r.ts >= cut), row];
@@ -120,13 +117,6 @@ export function historyToRows(h: History): Row[] {
       r[k] = n;
     }
   }
-  for (const p of h.pump_cmd ?? []) {
-    const n = pumpNum(p.value);
-    if (n === undefined) continue;
-    let r = byTs.get(p.ts);
-    if (!r) byTs.set(p.ts, (r = { ts: p.ts }));
-    r.pump = n;
-  }
   return [...byTs.values()].sort((a, b) => a.ts - b.ts);
 }
 
@@ -135,7 +125,7 @@ export async function loadHistory(rangeMin = state.rangeMin) {
   set({ rangeMin, loading: true });
   const now = Date.now();
   try {
-    const h = await source.getHistory([...SERIES_KEYS, 'pump_cmd'], now - rangeMin * 60_000, now);
+    const h = await source.getHistory(SERIES_KEYS, now - rangeMin * 60_000, now);
     // pertahankan baris live yang datang selama permintaan berjalan
     set((s) => {
       const rows = historyToRows(h);
@@ -197,7 +187,7 @@ export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filte
 
 // ---------- RPC ----------
 const LABEL: Record<RpcMethod, string> = {
-  stop: 'STOP', start: 'START', setMode: 'Ganti mode', setLevelThresholds: 'Batas level',
+  stop: 'STOP', start: 'START', setMode: 'Ganti mode', setSetpoint: 'Setpoint level',
   setTariff: 'Tarif', setTargetVolume: 'Volume target', topUp: 'Isi ulang', resetFault: 'Reset fault',
   manualPump: 'Pompa manual', dispense: 'Isi galon',
 };

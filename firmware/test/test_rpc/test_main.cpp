@@ -1,4 +1,4 @@
-// Validasi RPC: rentang, ambang level, manualPump {on}, expires_at, cmd_id ganda, otorisasi hw.rfid, fault.
+// Validasi RPC: rentang, setpoint, manualPump {on}, expires_at, cmd_id ganda, otorisasi hw.rfid, fault.
 #include <unity.h>
 
 #include "../support/recorder.h"
@@ -8,38 +8,24 @@ void tearDown() {}
 
 static const char* reason(const JsonDocument& d) { return d["reason"].as<const char*>(); }
 
-static void ambang_level_divalidasi() {
+static void setpoint_divalidasi_dan_dipakai() {
   Recorder r;
   Process p(hwNone(), r);
-  TEST_ASSERT_EQUAL_STRING("Batas mati harus lebih dari 5 cm (batas darurat)",
-                           reason(rpc(p, "setLevelThresholds", R"({"on_cm":12,"off_cm":5})")));
-  TEST_ASSERT_EQUAL_STRING("Batas nyala harus minimal 3 cm lebih besar dari batas mati",
-                           reason(rpc(p, "setLevelThresholds", R"({"on_cm":9.9,"off_cm":7})")));
-  TEST_ASSERT_EQUAL_STRING("Batas nyala maksimum 21 cm (tangki kosong)",
-                           reason(rpc(p, "setLevelThresholds", R"({"on_cm":22,"off_cm":8})")));
-  TEST_ASSERT_EQUAL_STRING("Batas nyala dan batas mati harus berupa angka",
-                           reason(rpc(p, "setLevelThresholds", R"({"on_cm":"12","off_cm":7})")));
-  TEST_ASSERT_EQUAL_FLOAT(12, p.onCm());
-  JsonDocument ok = rpc(p, "setLevelThresholds", R"({"on_cm":14,"off_cm":8})");
+  const char* bad = "Setpoint level harus 30 sampai 70 %";
+  TEST_ASSERT_EQUAL_STRING(bad, reason(rpc(p, "setSetpoint", R"({"value":29.9})")));
+  TEST_ASSERT_EQUAL_STRING(bad, reason(rpc(p, "setSetpoint", R"({"value":70.1})")));
+  TEST_ASSERT_EQUAL_STRING(bad, reason(rpc(p, "setSetpoint", R"({"value":"50"})")));
+  TEST_ASSERT_EQUAL_FLOAT(60, p.setpointPct());
+  JsonDocument ok = rpc(p, "setSetpoint", R"({"value":40})");
   TEST_ASSERT_TRUE(ok["ok"]);
-  TEST_ASSERT_EQUAL_FLOAT(14, ok["applied"]["pump_on_cm"].as<float>());
-  TEST_ASSERT_EQUAL_FLOAT(14, p.onCm());
-  TEST_ASSERT_EQUAL_FLOAT(8, p.offCm());
-  TEST_ASSERT_TRUE(r.changed & Process::CH_THRESH);
-  TEST_ASSERT_TRUE(rpc(p, "setLevelThresholds", R"({"on_cm":21,"off_cm":5.1})")["ok"]);  // batas tepi
-}
-
-static void ambang_baru_dipakai_histeresis() {
-  Recorder r;
-  Process p(hwNone(), r);
+  TEST_ASSERT_EQUAL_FLOAT(40, ok["applied"]["setpoint_pct"].as<float>());
+  TEST_ASSERT_TRUE(r.changed & Process::CH_SETPOINT);
   rpc(p, "start");
-  run(p, normal(13), 1);
-  TEST_ASSERT_TRUE(p.pumpOn());
-  rpc(p, "setLevelThresholds", R"({"on_cm":15,"off_cm":10})");
-  run(p, normal(10), 2);
+  run(p, normal(11), 2);              // 50 % > setpoint 40 %
   TEST_ASSERT_FALSE(p.pumpOn());
-  run(p, normal(14), 5);
-  TEST_ASSERT_FALSE(p.pumpOn());      // 14 < 15: belum nyala
+  rpc(p, "setSetpoint", R"({"value":70})");
+  run(p, normal(11), 5);
+  TEST_ASSERT_TRUE(p.pumpOn());
 }
 
 static void parameter_lain() {
@@ -55,7 +41,7 @@ static void parameter_lain() {
   TEST_ASSERT_EQUAL_STRING("Volume isi 0,1 sampai 2 L", reason(rpc(p, "dispense", R"({"liters":0.05})")));
   TEST_ASSERT_EQUAL_STRING("Volume isi 0,1 sampai 2 L", reason(rpc(p, "dispense", R"({"liters":2.1})")));
   TEST_ASSERT_EQUAL_STRING("Method tidak dikenal", reason(rpc(p, "bukaSemua")));
-  TEST_ASSERT_EQUAL_STRING("Method tidak dikenal", reason(rpc(p, "setSetpoint", R"({"value":50})")));
+  TEST_ASSERT_EQUAL_STRING("Method tidak dikenal", reason(rpc(p, "setLevelThresholds", R"({"on_cm":12,"off_cm":7})")));
   TEST_ASSERT_EQUAL_STRING("Method tidak dikenal", reason(rpc(p, "setPid", R"({"kp":1,"ki":0,"kd":0})")));
 }
 
@@ -114,9 +100,8 @@ static void konsol_serial_lokal_tetap_kena_validasi() {
   JsonDocument params, reply;
   p.handleRpc("start", params.as<JsonVariantConst>(), reply, 0, false, true);  // tanpa waktu, tanpa cmd_id
   TEST_ASSERT_TRUE(reply["ok"]);
-  params["on_cm"] = 8;
-  params["off_cm"] = 7;
-  p.handleRpc("setLevelThresholds", params.as<JsonVariantConst>(), reply, 0, false, true);
+  params["value"] = 80;
+  p.handleRpc("setSetpoint", params.as<JsonVariantConst>(), reply, 0, false, true);
   TEST_ASSERT_FALSE(reply["ok"]);
 }
 
@@ -133,7 +118,7 @@ static void otorisasi_hw_rfid() {
   q.operatorCard();
   run(q, normal(10), 301);
   TEST_ASSERT_EQUAL(-1, q.opSession());
-  TEST_ASSERT_TRUE(rpc(q, "setLevelThresholds", R"({"on_cm":12,"off_cm":7})")["ok"]);
+  TEST_ASSERT_TRUE(rpc(q, "setSetpoint", R"({"value":50})")["ok"]);
 }
 
 static void fault_hanya_stop_dan_reset() {
@@ -147,7 +132,7 @@ static void fault_hanya_stop_dan_reset() {
   ASSERT_RUN(FAULT, p);
   const char* methods[][2] = {{"start", "{}"},
                               {"setMode", R"({"mode":"AUTO"})"},
-                              {"setLevelThresholds", R"({"on_cm":12,"off_cm":7})"},
+                              {"setSetpoint", R"({"value":50})"},
                               {"setTariff", R"({"rp_per_l":500})"},
                               {"setTargetVolume", R"({"liters":1})"},
                               {"manualPump", R"({"on":false})"},
@@ -165,10 +150,10 @@ static void fault_hanya_stop_dan_reset() {
 static void setiap_perintah_tercatat_cmd_log() {
   Recorder r;
   Process p(hwNone(), r);
-  rpc(p, "setLevelThresholds", R"({"on_cm":12,"off_cm":7})", true, NOW + 30000, "id-ok");
-  rpc(p, "setLevelThresholds", R"({"on_cm":12,"off_cm":4})", true, NOW + 30000, "id-tolak");
-  TEST_ASSERT_TRUE(r.has("cmd_log", "\"cmd_id\":\"id-ok\",\"method\":\"setLevelThresholds\",\"ok\":true"));
-  TEST_ASSERT_TRUE(r.has("cmd_log", "\"cmd_id\":\"id-tolak\",\"method\":\"setLevelThresholds\",\"ok\":false"));
+  rpc(p, "setSetpoint", R"({"value":50})", true, NOW + 30000, "id-ok");
+  rpc(p, "setSetpoint", R"({"value":80})", true, NOW + 30000, "id-tolak");
+  TEST_ASSERT_TRUE(r.has("cmd_log", "\"cmd_id\":\"id-ok\",\"method\":\"setSetpoint\",\"ok\":true"));
+  TEST_ASSERT_TRUE(r.has("cmd_log", "\"cmd_id\":\"id-tolak\",\"method\":\"setSetpoint\",\"ok\":false"));
 }
 
 static void jawaban_selalu_berbentuk_kontrak() {
@@ -186,8 +171,7 @@ static void jawaban_selalu_berbentuk_kontrak() {
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(ambang_level_divalidasi);
-  RUN_TEST(ambang_baru_dipakai_histeresis);
+  RUN_TEST(setpoint_divalidasi_dan_dipakai);
   RUN_TEST(parameter_lain);
   RUN_TEST(manual_pump_on_off_dan_mode);
   RUN_TEST(expires_at_dan_cmd_id_ganda);

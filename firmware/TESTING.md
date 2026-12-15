@@ -2,8 +2,9 @@
 
 Desain sekarang mengikuti `HANDOFF_PERUBAHAN_DESAIN.md`:
 
-- Pompa hanya ON/OFF lewat modul MOSFET. Tidak ada PID dan tidak ada PWM.
-- Pompa dikendalikan dengan histeresis jarak HC-SR04.
+- Pompa diatur PID level lewat PWM (GPIO32, 1 kHz) ke modul MOSFET. Kp 3, Ki 0,05, Kd 0, setpoint bawaan 60 % (jarak 9 cm).
+- U PID (0..100 %) dipetakan ke PWM 35..100 %; U < 2 % berarti pompa OFF. Parameter ada di `LIMITS.pid` (`src/contract.ts`).
+  TODO: ukur PWM terendah saat pompa mulai mengalir, lalu isi `pwmMinPct` (sekarang 35).
 - Valve diisi lewat tombol **Isi galon** di dashboard.
 - TDS dan pH hanya untuk monitoring, belum dikalibrasi.
 
@@ -71,9 +72,9 @@ Langkah uji tertulis di komentar bagian atas tiap sketch.
 ## Tahap 2: firmware utama tanpa WiFi (Serial Monitor)
 
 Di `DepotAir/config.h` ubah `#define ENABLE_NETWORK 1` menjadi `0` (tidak butuh `secrets.h`), buka `DepotAir/DepotAir.ino`, upload.
-Untuk grafik, ubah juga `SERIAL_PLOT` ke `1` lalu buka Tools > Serial Plotter. Plotter menggambar `jarak`, `nyala`, `mati`, dan `pompa`.
+Untuk grafik, ubah juga `SERIAL_PLOT` ke `1` lalu buka Tools > Serial Plotter. Plotter menggambar `level`, `setpoint`, `pid_out`, dan `pwm` (%).
 
-Saat boot sistem **STOPPED**, pompa OFF, dan valve CLOSED. Sistem baru bekerja setelah perintah `start`. Batas nyala/mati dan mode tersimpan di NVS.
+Saat boot sistem **STOPPED**, pompa OFF, dan valve CLOSED. Sistem baru bekerja setelah perintah `start`. Setpoint dan mode tersimpan di NVS.
 
 Perintah Serial Monitor (ketik lalu Enter; jawaban diawali `#`). Perintah ini lewat validasi dan interlock yang sama dengan RPC dashboard:
 
@@ -81,14 +82,14 @@ Perintah Serial Monitor (ketik lalu Enter; jawaban diawali `#`). Perintah ini le
 | --- | --- |
 | `start` / `stop` | Mulai / STOP (pompa OFF, valve CLOSED) |
 | `mode auto` / `mode manual` | Mode pompa |
-| `pump 1` / `pump 0` | Pompa ON/OFF (hanya mode manual) |
-| `lvl 12 7` | Batas nyala 12 cm, batas mati 7 cm (mati > 5, selisih ≥ 3, nyala ≤ 21) |
+| `pump 1` / `pump 0` | Pompa PWM 100 % / OFF (hanya mode manual) |
+| `sp 60` | Setpoint level 60 % (30 sampai 70) |
 | `isi 0.6` | Buka valve sampai 0,6 L (0,1 sampai 2 L) |
 | `reset` | Reset fault (ditolak bila penyebab masih ada) |
 | `status` | Cetak keadaan sekarang |
 
-Tiap 5 s tercetak baris status `jarak=… level=…% pompa=… valve=… flow=… tds=… ph=… run=… dist=… alarm=… mqtt=…`.
-LCD menampilkan jarak, persen, dan status pompa di baris 1. Baris 2 berisi alarm, atau status distribusi dan koneksi.
+Tiap 5 s tercetak baris status `jarak=… level=…% sp=…% pid=…% pwm=…% pompa=… valve=… flow=… tds=… ph=… run=… dist=… alarm=… mqtt=…`.
+LCD menampilkan jarak, persen, dan PWM pompa (`P:82` atau `P:OFF`) di baris 1. Baris 2 berisi alarm, atau status distribusi dan koneksi.
 
 ### Skenario uji
 
@@ -96,25 +97,25 @@ Ambang bawaan dihitung dari D_kosong 21 cm dan tinggi 20 cm:
 
 | Ambang | Jarak | Persen | Akibat |
 | --- | --- | --- | --- |
-| Pompa nyala | ≥ 12 cm | 45 % | Pompa ON |
-| Pompa mati | ≤ 7 cm | 70 % | Pompa OFF |
+| Setpoint PID (bawaan) | 9 cm | 60 % | PID menahan level di sini |
 | Darurat penuh | ≤ 5 cm | 80 % | Pompa dipaksa OFF |
 | Minimal jual | ≤ 16 cm | 25 % | Valve boleh membuka |
 
-1. **Histeresis.** Lakukan `start` dengan air rendah (jarak ≥ 12 cm). Pompa ON sampai jarak ≤ 7 cm, lalu OFF.
-   Pompa tidak menyala lagi sampai jarak kembali ≥ 12 cm. Ada jeda minimal 3 s antara OFF dan ON berikutnya.
+1. **PID level.** Lakukan `start` dengan air rendah (jarak ≥ 12 cm). PWM besar di awal, lalu mengecil saat level mendekati setpoint 60 % (9 cm).
+   Catat waktu naik, overshoot, dan error akhir. Ubah setpoint dengan `sp 50`, lihat respons di Serial Plotter.
+   Ada jeda minimal 3 s antara OFF dan ON berikutnya.
 2. **Darurat penuh.** Lakukan `mode manual` lalu `pump 1`, dan biarkan air naik.
    - Pada jarak ≤ 5 cm pompa OFF dan muncul `[alarm_event] LEVEL_FULL`.
    - Selama itu, `pump 1` ditolak.
-   - Alarm hilang setelah jarak naik di atas batas mati (7 cm).
+   - Alarm hilang setelah jarak naik di atas 7 cm.
 3. **Sensor level dicabut.** Saat RUNNING, cabut kabel ECHO.
    - Dalam 5 bacaan (1 s) muncul `LEVEL_SENSOR_FAIL`, `run=FAULT`, dan pompa OFF.
    - `reset` ditolak selama sensor masih dicabut.
    - Sambungkan lagi, lalu `reset` (status jadi `STOPPED`), lalu `start`.
 4. **Pompa jalan tanpa air.** Angkat selang hisap sebentar saat pompa ON.
-   Setelah 120 s tanpa jarak turun 1 cm muncul `PUMP_NO_RISE`, status `FAULT`, dan pompa OFF.
+   Setelah output PID ≥ 80 % selama 120 s tanpa jarak turun 1 cm muncul `PUMP_NO_RISE`, status `FAULT`, dan pompa OFF.
    Celupkan lagi, `reset`, `start`.
-   TODO: ganti 120 s dengan 2 × waktu naik dari 12 cm ke 7 cm yang terukur (`pump.noRiseWindowS` di `src/contract.ts`).
+   TODO: ganti 120 s dengan 2 × waktu naik 5 cm yang terukur pada PWM 100 % (`pump.noRiseWindowS` di `src/contract.ts`).
 5. **Isi galon.** Lakukan `isi 0.6` dengan jarak ≤ 16 cm.
    Valve terbuka sampai 0,6 L, lalu tertutup, dan tercetak `[tx_event] … "card":"Manual (dashboard)" … SELESAI`.
    Uji juga kondisi berikut:
@@ -132,18 +133,18 @@ Ambang bawaan dihitung dari D_kosong 21 cm dan tinggi 20 cm:
 3. Upload `DepotAir.ino` dan buka Serial Monitor.
    Harapan: `[net] MQTT terhubung ke ThingsBoard`, lalu baris status dengan `mqtt=1`.
 4. Periksa di ThingsBoard:
-   - **Latest telemetry:** `level_cm`, `level_pct`, `pump_cmd`, `valve_cmd`, `tds_mgl`, `ph`, `ph_v`, `flow_lpm`, `volume_tx_l`, … tiap 5 s.
-   - **Attributes > Client:** `pump_on_cm`, `pump_off_cm`, `flow_pulses_per_l`, `quality_calibrated`, `quality_interlock`, `hw`, `fw_version`.
+   - **Latest telemetry:** `level_cm`, `level_pct`, `pump_cmd`, `pid_out_pct`, `pwm_pct`, `valve_cmd`, `tds_mgl`, `ph`, `ph_v`, `flow_lpm`, `volume_tx_l`, … tiap 5 s.
+   - **Attributes > Client:** `setpoint_pct`, `pid_kp`, `pid_ki`, `pid_kd`, `flow_pulses_per_l`, `quality_calibrated`, `quality_interlock`, `hw`, `fw_version`.
 5. Uji dari dashboard:
    - START.
-   - Ubah batas level.
+   - Ubah setpoint level.
    - Mode Manual → Pompa ON/OFF.
    - Isi galon.
    - STOP darurat.
 
    Setiap perintah harus mendapat toast "diterima" atau "ditolak", dan tercatat di Jejak perintah.
 6. Uji putus: matikan WiFi router.
-   - Loop kontrol tetap jalan, dan pompa tetap mengikuti histeresis.
+   - Loop kontrol tetap jalan, dan pompa tetap diatur PID.
    - Dashboard menjadi "Data kedaluwarsa", lalu "Perangkat terputus".
 
 Bila MQTT gagal:
@@ -192,7 +193,7 @@ Uji juga saldo kurang (DITOLAK) dan kartu asing (DITOLAK).
 ## Tes tanpa alat
 
 ```
-# tes unit logika (histeresis, pengaman, RPC, transaksi) di komputer, lewat Docker (Docker Desktop harus jalan):
+# tes unit logika (PID, pengaman, RPC, transaksi) di komputer, lewat Docker (Docker Desktop harus jalan):
 docker run --rm -v "<path>/firmware:/fw" -v pio-cache:/root/.platformio -w /fw python:3.12 \
   bash -c "pip install -q platformio==6.1.19 && pio test -e native"
 # cek kompilasi tanpa membuka IDE

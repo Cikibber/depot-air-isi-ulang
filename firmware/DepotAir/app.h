@@ -14,7 +14,7 @@ struct UiCmd { enum Kind : uint8_t { OPERATOR, CUSTOMER, UNKNOWN_CARD, STOP } ki
 
 /** Ringkasan untuk LCD (ditulis task kontrol tiap siklus). */
 struct UiSnapshot {
-  float levelCm, levelPct;
+  float levelCm, levelPct, pwmPct;
   bool haveLevel, pump, valve;
   char run[8], dist[9], alarm[20];
   int32_t session;

@@ -27,8 +27,8 @@ export type SimEvent =
 
 // Parameter plant (maket). ponytail: model laju tetap, cukup untuk demo dan uji UI.
 const L_PER_CM = 0.5;            // tangki olahan ~10 L untuk 20 cm
-const PUMP_CM_PER_S = 0.1;       // pompa ON: air naik 0,1 cm/s (jarak turun)
-// Asumsi plant mock (bukan aturan firmware): pemakaian kontinu selama RUNNING supaya pompa bersiklus.
+const PUMP_CM_PER_S = 0.1;       // PWM 100 %: air naik 0,1 cm/s (jarak turun); PWM minimum: belum mengalir
+// Asumsi plant mock (bukan aturan firmware): pemakaian kontinu selama RUNNING supaya PID terus bekerja.
 const BASE_DRAIN_CM_PER_S = 0.03;
 const VALVE_LPM = 1.5;           // debit distribusi saat valve terbuka
 const TX_INTERVAL_S = 120;       // transaksi kartu otomatis tiap 2 menit (hanya bila RFID terpasang)
@@ -40,6 +40,11 @@ const ALARM_PRIORITY: AlarmCode[] = [
   'FLOW_NONE', 'LEVEL_LOW_STOP', 'QUALITY_NOT_READY', 'LEVEL_FULL',
 ];
 
+/** U < offBelow → 0 (OFF); selain itu dipetakan ke pwmMin..100 %. Sama dengan pidToPwm() di firmware. */
+const pidToPwm = (u: number) => {
+  const P = LIMITS.pid;
+  return u < P.offBelowPct ? 0 : P.pwmMinPct + (u * (100 - P.pwmMinPct)) / 100;
+};
 const noise = (amp: number) => (Math.random() * 2 - 1) * amp;
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
@@ -63,6 +68,10 @@ export class Sim {
   mode: Mode = 'AUTO';
   run: RunState = 'RUNNING';
   pump = false;
+  pidOut = 0;
+  private pwmCmd = 0;
+  private integral = 0;
+  private prevPct: number | null = null;
   private manualOn = false;
   private lastSwitchT = -1e9;
   valve = false;
@@ -70,10 +79,10 @@ export class Sim {
   private quality = { tds: true, ph: true };
   session: number = LIMITS.sessionS;
   attrs: Attributes = {
-    pump_on_cm: LIMITS.level.onCm, pump_off_cm: LIMITS.level.offCm,
+    setpoint_pct: LIMITS.pid.setpointPct, pid_kp: LIMITS.pid.kp, pid_ki: LIMITS.pid.ki, pid_kd: LIMITS.pid.kd,
     tariff_rp_per_l: 500, target_volume_l: 0.6,
     balances: { 'Pelanggan 1': 24300 },
-    hw: { ...HW_ALL }, fw_version: '0.5.0-sim',
+    hw: { ...HW_ALL }, fw_version: '0.6.0-sim',
     flow_pulses_per_l: LIMITS.flowPulsesPerL, quality_calibrated: false, quality_interlock: false,
   };
 
@@ -90,6 +99,8 @@ export class Sim {
   }
 
   get levelPct() { return levelPctFromCm(this.levelCm); }
+  /** Duty PWM pompa (%); selalu 0 bila pompa OFF. */
+  get pwmPct() { return this.pump ? this.pwmCmd : 0; }
   private get interlock() { return this.attrs.quality_interlock; }
   private get qualityBad() { return this.interlock && (!this.quality.tds || !this.quality.ph); }
   private get levelOk() { return this.levelCm <= LIMITS.level.minSellCm; }
@@ -103,7 +114,7 @@ export class Sim {
 
     this.stepQuality();
     this.stepLevel();
-    this.stepPump();
+    this.stepPump(dt);
     this.stepTransaction(dt);
     this.setAlarm('QUALITY_NOT_READY', this.interlock && this.full && !(this.quality.tds && this.quality.ph));
     if (this.levelOk) this.setAlarm('LEVEL_LOW_STOP', false);
@@ -122,7 +133,7 @@ export class Sim {
     this.setAlarm('PH_OUT', this.interlock && !this.quality.ph);
   }
 
-  /** Median 5 bacaan; 5 gagal berturut-turut -> FAULT. Darurat <= 5 cm, hilang di atas batas mati. */
+  /** Median 5 bacaan; 5 gagal berturut-turut -> FAULT. Darurat <= 5 cm, hilang di atas 7 cm. */
   private stepLevel() {
     if (this.scen.has('levelSensorFail')) {
       if (++this.sensorFails >= LIMITS.levelSensorFailCount && this.run !== 'FAULT') this.raiseFault('LEVEL_SENSOR_FAIL');
@@ -133,7 +144,7 @@ export class Sim {
       this.levelCm = median(this.readings);
     }
     if (this.levelCm <= LIMITS.level.emergencyCm) this.full = true;
-    else if (this.levelCm > this.attrs.pump_off_cm) this.full = false;
+    else if (this.levelCm > LIMITS.level.fullClearCm) this.full = false;
     this.setAlarm('LEVEL_FULL', this.full);
   }
 
@@ -144,18 +155,36 @@ export class Sim {
     this.lastSwitchT = this.t;
   }
 
-  private stepPump() {
-    let want = this.pump;
-    if (this.run !== 'RUNNING') want = false;
-    else if (this.mode === 'AUTO') {
-      if (this.levelCm >= this.attrs.pump_on_cm) want = true;
-      else if (this.levelCm <= this.attrs.pump_off_cm) want = false;
-    } else want = this.manualOn;
-    if (this.full) { want = false; this.manualOn = false; }
-    this.setPump(want);
+  /** Sama dengan Pid::step() di firmware: D dari PV, anti-windup bersyarat, U 0..100. */
+  private pidStep(dt: number): number {
+    const { pid_kp: kp, pid_ki: ki, pid_kd: kd, setpoint_pct } = this.attrs;
+    const pv = this.levelPct;
+    const e = setpoint_pct - pv;
+    const d = this.prevPct === null ? 0 : (-kd * (pv - this.prevPct)) / dt;
+    this.prevPct = pv;
+    let u = kp * e + this.integral + d;
+    if (u > 0 && u < 100) { this.integral += ki * e * dt; u = kp * e + this.integral + d; }
+    return Math.min(100, Math.max(0, u));
+  }
 
+  private stepPump(dt: number) {
+    if (this.full) this.manualOn = false;
+    const allowed = this.run === 'RUNNING' && !this.full;
+    if (allowed && this.mode === 'AUTO') {
+      this.pidOut = this.pidStep(dt);
+      this.pwmCmd = pidToPwm(this.pidOut);
+    } else {
+      this.integral = 0;
+      this.prevPct = null;
+      this.pidOut = 0;
+      this.pwmCmd = allowed && this.manualOn ? 100 : 0;
+    }
+    this.setPump(this.pwmCmd > 0);
+
+    // Output kecil tidak diawasi: di sekitar setpoint PID memang menahan level tetap.
     const P = LIMITS.pump;
-    if (this.pump && this.run === 'RUNNING') {
+    const effort = this.mode === 'AUTO' ? this.pidOut : this.pwmCmd;
+    if (this.pump && this.run === 'RUNNING' && effort >= P.noRiseMinOutPct) {
       if (!this.noRise) this.noRise = { since: this.t, refCm: this.levelCm };
       else if (this.levelCm <= this.noRise.refCm - P.noRiseMinDropCm) this.noRise = { since: this.t, refCm: this.levelCm };
       else if (this.t - this.noRise.since >= P.noRiseWindowS) this.raiseFault('PUMP_NO_RISE');
@@ -164,7 +193,8 @@ export class Sim {
 
   private stepPlant(dt: number) {
     this.flow = this.valve && !this.scen.has('flowNone') ? Math.max(0, VALVE_LPM + noise(0.05)) : 0;
-    const rise = this.pump && !this.scen.has('pumpNoRise') ? PUMP_CM_PER_S : 0;
+    const pwmMin = LIMITS.pid.pwmMinPct;
+    const rise = this.scen.has('pumpNoRise') ? 0 : PUMP_CM_PER_S * Math.max(0, (this.pwmPct - pwmMin) / (100 - pwmMin));
     const drain = this.flow / 60 / L_PER_CM + (this.run === 'RUNNING' ? BASE_DRAIN_CM_PER_S : 0);
     this.dist = Math.min(LIMITS.level.emptyCm, Math.max(LIMITS.level.fullCm, this.dist - (rise - drain) * dt));
   }
@@ -274,6 +304,7 @@ export class Sim {
       level_cm: round(this.levelCm, 1), level_pct: round(this.levelPct, 1),
       tds_mgl: Math.round(this.tds), ph: round(this.ph, 2), ph_v: round((this.ph - 21.34) / -5.7, 2),
       flow_lpm: round(this.flow, 2), volume_tx_l: round(this.tx?.vol ?? 0, 2),
+      pid_out_pct: round(this.pidOut, 1), pwm_pct: round(this.pwmPct, 1),
       mode: this.mode, run_state: this.run,
       pump_cmd: this.pump ? 'ON' : 'OFF', valve_cmd: this.valve ? 'OPEN' : 'CLOSED',
       dist_status: d.status, dist_reason: d.reason,
@@ -323,10 +354,10 @@ export class Sim {
       case 'setMode':
         if (p.mode !== this.mode) { this.mode = p.mode as Mode; this.manualOn = false; }
         return ok({ mode: this.mode });
-      case 'setLevelThresholds':
-        this.attrs = { ...this.attrs, pump_on_cm: p.on_cm as number, pump_off_cm: p.off_cm as number };
-        this.onAttrs({ pump_on_cm: this.attrs.pump_on_cm, pump_off_cm: this.attrs.pump_off_cm });
-        return ok({ pump_on_cm: p.on_cm, pump_off_cm: p.off_cm });
+      case 'setSetpoint':
+        this.attrs = { ...this.attrs, setpoint_pct: p.value as number };
+        this.onAttrs({ setpoint_pct: this.attrs.setpoint_pct });
+        return ok({ setpoint_pct: p.value });
       case 'setTariff':
         this.attrs.tariff_rp_per_l = p.rp_per_l as number;
         this.onAttrs({ tariff_rp_per_l: this.attrs.tariff_rp_per_l });

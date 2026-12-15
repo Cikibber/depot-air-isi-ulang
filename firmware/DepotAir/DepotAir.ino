@@ -109,6 +109,7 @@ static void updateUiSnapshot() {
   u.levelCm = proc.levelCm();
   u.levelPct = proc.levelPct();
   u.pump = proc.pumpOn();
+  u.pwmPct = proc.pwmPct();
   u.valve = proc.valveOpen();
   strlcpy(u.run, contract::RUNSTATE_NAMES[static_cast<int>(proc.runState())], sizeof u.run);
   strlcpy(u.dist, contract::DISTSTATUS_NAMES[static_cast<int>(proc.distStatus())], sizeof u.dist);
@@ -121,11 +122,11 @@ static void updateUiSnapshot() {
 }
 
 static const char* SERIAL_HELP =
-    "? perintah: start | stop | reset | mode auto|manual | pump 1|0 | lvl <nyala_cm> <mati_cm> | isi <liter> | status";
+    "? perintah: start | stop | reset | mode auto|manual | pump 1|0 | sp <level_%> | isi <liter> | status";
 
 /**
  * Perintah lewat Serial Monitor (115200, akhiri dengan Enter / "Both NL & CR"):
- *   start | stop | reset | mode auto|manual | pump 1|0 | lvl 12 7 | isi 0.6 | status
+ *   start | stop | reset | mode auto|manual | pump 1|0 | sp 60 | isi 0.6 | status
  * Lewat Process::handleRpc(localSerial = true): validasi parameter dan interlock sama dengan RPC.
  */
 static void handleSerial(int64_t now) {
@@ -139,15 +140,15 @@ static void handleSerial(int64_t now) {
     n = 0;
     JsonDocument params, reply;
     char a[16] = "";
-    float x = 0, y = 0;
+    float x = 0;
     int k = 0;
     const char* method = nullptr;
     if (!strcmp(line, "start")) method = "start";
     else if (!strcmp(line, "stop")) method = "stop";
     else if (!strcmp(line, "reset")) method = "resetFault";
     else if (!strcmp(line, "status")) {
-      Serial.printf("# jarak=%.1fcm level=%.0f%% nyala>=%.1f mati<=%.1f pompa=%s valve=%s run=%s dist=%s (%s) alarm=%s\n",
-                    proc.levelCm(), proc.levelPct(), proc.onCm(), proc.offCm(), proc.pumpOn() ? "ON" : "OFF",
+      Serial.printf("# jarak=%.1fcm level=%.0f%% setpoint=%.0f%% pid=%.1f%% pwm=%.0f%% pompa=%s valve=%s run=%s dist=%s (%s) alarm=%s\n",
+                    proc.levelCm(), proc.levelPct(), proc.setpointPct(), proc.pidOut(), proc.pwmPct(), proc.pumpOn() ? "ON" : "OFF",
                     proc.valveOpen() ? "OPEN" : "CLOSED", contract::RUNSTATE_NAMES[static_cast<int>(proc.runState())],
                     contract::DISTSTATUS_NAMES[static_cast<int>(proc.distStatus())], proc.distReason(),
                     contract::ALARM_NAMES[static_cast<int>(proc.alarmCode())]);
@@ -155,7 +156,7 @@ static void handleSerial(int64_t now) {
     }
     else if (sscanf(line, "mode %15s", a) == 1) { method = "setMode"; params["mode"] = strcasecmp(a, "manual") ? "AUTO" : "MANUAL"; }
     else if (sscanf(line, "pump %d", &k) == 1) { method = "manualPump"; params["on"] = k != 0; }
-    else if (sscanf(line, "lvl %f %f", &x, &y) == 2) { method = "setLevelThresholds"; params["on_cm"] = x; params["off_cm"] = y; }
+    else if (sscanf(line, "sp %f", &x) == 1) { method = "setSetpoint"; params["value"] = x; }
     else if (sscanf(line, "isi %f", &x) == 1) { method = "dispense"; params["liters"] = x; }
     if (!method) { Serial.println(SERIAL_HELP); continue; }
     proc.handleRpc(method, params.as<JsonVariantConst>(), reply, now, now > 0, true);
@@ -177,7 +178,7 @@ static void controlTask(void*) {
     handleSerial(now);
 
     proc.tick(sensorsRead(dt), dt, now);
-    pumpSet(proc.pumpOn());
+    pumpSetPwm(proc.pwmPct());
     valveSet(proc.valveOpen());
 
     if (g.resendAttrs) { g.resendAttrs = false; sink.changed |= 0xFFFFFFFF; }
@@ -194,15 +195,15 @@ static void controlTask(void*) {
 
 #if SERIAL_PLOT
     (void)lastStatus;
-    Serial.printf("jarak:%.1f nyala:%.1f mati:%.1f pompa:%d\n", proc.levelCm(), proc.onCm(), proc.offCm(),
-                  proc.pumpOn() ? 2 : 0);
+    Serial.printf("level:%.1f setpoint:%.1f pid_out:%.1f pwm:%.1f\n", proc.levelPct(), proc.setpointPct(), proc.pidOut(),
+                  proc.pwmPct());
 #else
     if (ms - lastStatus >= 5000) {
       lastStatus = ms;
       if (!proc.haveLevel()) Serial.print("[level] HC-SR04 tidak membalas (cek 5V/GND/TRIG/ECHO) ");
-      Serial.printf("jarak=%.1fcm level=%.0f%% pompa=%s valve=%s flow=%.2fL/m tds=%.0f ph=%.2f (V=%.2f) run=%s dist=%s alarm=%s mqtt=%d\n",
-                    proc.levelCm(), proc.levelPct(), proc.pumpOn() ? "ON" : "OFF", proc.valveOpen() ? "OPEN" : "CLOSED",
-                    proc.flowLast(), proc.tdsLast(), proc.phLast(), proc.phVLast(),
+      Serial.printf("jarak=%.1fcm level=%.0f%% sp=%.0f%% pid=%.1f%% pwm=%.0f%% pompa=%s valve=%s flow=%.2fL/m tds=%.0f ph=%.2f (V=%.2f) run=%s dist=%s alarm=%s mqtt=%d\n",
+                    proc.levelCm(), proc.levelPct(), proc.setpointPct(), proc.pidOut(), proc.pwmPct(),
+                    proc.pumpOn() ? "ON" : "OFF", proc.valveOpen() ? "OPEN" : "CLOSED", proc.flowLast(), proc.tdsLast(), proc.phLast(), proc.phVLast(),
                     contract::RUNSTATE_NAMES[static_cast<int>(proc.runState())],
                     contract::DISTSTATUS_NAMES[static_cast<int>(proc.distStatus())],
                     contract::ALARM_NAMES[static_cast<int>(proc.alarmCode())], g.mqttConnected ? 1 : 0);

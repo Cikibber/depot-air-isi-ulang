@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { LIMITS, RPC_ALLOWED_IN_FAULT, RPC_NEEDS_SESSION, levelPctFromCm, validateRpcParams as v } from '../src/contract';
+import { LIMITS, RPC_ALLOWED_IN_FAULT, RPC_NEEDS_SESSION, cmFromLevelPct, levelPctFromCm, validateRpcParams as v } from '../src/contract';
 
 describe('validasi parameter RPC (tabel 4.5)', () => {
-  it('setLevelThresholds: mati > 5 cm, selisih ≥ 3 cm, nyala ≤ 21 cm', () => {
-    expect(v('setLevelThresholds', { on_cm: 12, off_cm: 7 })).toBeNull();
-    expect(v('setLevelThresholds', { on_cm: 21, off_cm: 5.1 })).toBeNull();
-    expect(v('setLevelThresholds', { on_cm: 12, off_cm: 5 })).toMatch(/darurat/);
-    expect(v('setLevelThresholds', { on_cm: 9.9, off_cm: 7 })).toMatch(/minimal 3 cm/);
-    expect(v('setLevelThresholds', { on_cm: 22, off_cm: 8 })).toMatch(/maksimum 21/);
-    expect(v('setLevelThresholds', { on_cm: NaN, off_cm: 7 })).toMatch(/angka/);
+  it('setSetpoint 30 sampai 70 %', () => {
+    for (const value of [30, 60, 70]) expect(v('setSetpoint', { value })).toBeNull();
+    for (const value of [29.9, 70.1, NaN]) expect(v('setSetpoint', { value })).toMatch(/30 sampai 70/);
+  });
+  it('parameter PID hasil uji di alat: Kp 3, Ki 0,05, Kd 0', () => {
+    expect([LIMITS.pid.kp, LIMITS.pid.ki, LIMITS.pid.kd]).toEqual([3, 0.05, 0]);
   });
   it('setTariff bilangan bulat positif', () => {
     expect(v('setTariff', { rp_per_l: 500 })).toBeNull();
@@ -47,9 +46,10 @@ describe('validasi parameter RPC (tabel 4.5)', () => {
 });
 
 describe('ambang level dari geometri tangki (HANDOFF 2.1)', () => {
-  it('D_kosong 21, H 20: darurat 5, mati 7, nyala 12, min. jual 16 cm', () => {
+  it('D_kosong 21, H 20: darurat 5, lepas 7, min. jual 16 cm, setpoint 9 cm', () => {
     const L = LIMITS.level;
-    expect([L.emergencyCm, L.offCm, L.onCm, L.minSellCm, L.fullCm]).toEqual([5, 7, 12, 16, 1]);
+    expect([L.emergencyCm, L.fullClearCm, L.minSellCm, L.fullCm]).toEqual([5, 7, 16, 1]);
+    expect(cmFromLevelPct(LIMITS.pid.setpointPct)).toBe(9);
   });
   it('level_pct = (21 - jarak) / 20 x 100, dibatasi 0..100', () => {
     expect(levelPctFromCm(11)).toBe(50);

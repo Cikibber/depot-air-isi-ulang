@@ -9,9 +9,9 @@
 #define ENABLE_NETWORK 1      // 0 = uji lokal tanpa WiFi/MQTT (perintah lewat Serial Monitor)
 #endif
 #ifndef SERIAL_PLOT
-#define SERIAL_PLOT 0         // 1 = cetak "jarak batas_nyala batas_mati pompa" tiap 200 ms untuk Serial Plotter
+#define SERIAL_PLOT 0         // 1 = cetak "level setpoint pid_out pwm" tiap 200 ms untuk Serial Plotter
 #endif
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.6.0"
 
 // ===================== Flag perangkat keras (atribut hw) =====================
 // Selama 0, kode perangkat itu tidak pernah menyentuh pinnya.
@@ -39,7 +39,7 @@
 #define PIN_FLOW       27  // pulsa, pembagi 4,7k seri / 10k ke GND, interrupt RISING
 #define PIN_US_TRIG    25  // HC-SR04 TRIG, langsung
 #define PIN_US_ECHO    26  // HC-SR04 ECHO, pembagi 1k seri / 2k ke GND
-#define PIN_PUMP       32  // modul MOSFET pompa 12 V, aktif HIGH (HIGH = ON), hanya ON/OFF
+#define PIN_PUMP       32  // modul MOSFET pompa 12 V, aktif HIGH, PWM LEDC
 #define PIN_VALVE      33  // relay valve K2 (IN2), aktif LOW (LOW = OPEN), kontak NO
 #define PIN_STOP_BTN   13  // INPUT_PULLUP, aktif LOW
 #define PIN_LCD_SDA    16
@@ -50,7 +50,7 @@
 #define PIN_RFID_SS    21
 #define PIN_RFID_RST   22
 
-#define PUMP_ON_LEVEL      1   // HIGH
+#define PUMP_ON_LEVEL      1   // HIGH (duty PWM = waktu HIGH)
 #define VALVE_OPEN_LEVEL   0   // LOW
 #define LCD_I2C_ADDR   0x27    // TODO: cek dengan test_lcd (0x27 atau 0x3F)
 
@@ -58,14 +58,19 @@
 #define TANK_EMPTY_CM          contract::limits::level_emptyCm      // D_kosong 21 cm. TODO verifikasi (test_level)
 #define TANK_FULL_CM           contract::limits::level_fullCm       // 1 cm (100 %)
 #define JARAK_PENUH_DARURAT_CM contract::limits::level_emergencyCm  // 5 cm (80 %)
-#define JARAK_POMPA_MATI_CM    contract::limits::level_offCm        // 7 cm (70 %), bawaan; bisa diubah lewat RPC
-#define JARAK_POMPA_NYALA_CM   contract::limits::level_onCm         // 12 cm (45 %), bawaan; bisa diubah lewat RPC
+#define JARAK_PENUH_LEPAS_CM   contract::limits::level_fullClearCm  // 7 cm (70 %): alarm penuh hilang di atas ini
 #define JARAK_MIN_JUAL_CM      contract::limits::level_minSellCm    // 16 cm (25 %)
-#define POMPA_MAKS_DETIK       contract::limits::pump_noRiseWindowS // 120 s. TODO: 2 x waktu naik nyala -> mati
+#define POMPA_MAKS_DETIK       contract::limits::pump_noRiseWindowS // 120 s pada output >= 80 %. TODO: 2 x waktu naik 5 cm
 #define POMPA_MIN_TURUN_CM     contract::limits::pump_noRiseMinDropCm
 #define POMPA_JEDA_MS          contract::limits::pump_minSwitchMs
 #define VALVE_MAKS_MS          contract::limits::valveMaxMs
 #define FLOW_PULSES_PER_L      contract::limits::flowPulsesPerL     // 125 pulsa/L (kalibrasi terakhir di alat)
+
+// ===================== PID pompa (nilai dari contract.h) =====================
+#define SETPOINT_DEFAULT_PCT contract::limits::pid_setpointPct  // 60 % (9 cm), bawaan; bisa diubah lewat RPC
+#define PWM_MIN_PCT          contract::limits::pid_pwmMinPct    // TODO kalibrasi: PWM terendah pompa mulai mengalir
+#define PWM_FREQ_HZ          contract::limits::pid_pwmFreqHz
+#define PWM_RES_BITS         10
 
 // ===================== Sensor =====================
 #define PH_DIVIDER_RATIO ((4.7f + 10.0f) / 10.0f)  // V_po = V_adc x 1,47
